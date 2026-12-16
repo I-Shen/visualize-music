@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100dvw;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: #060813;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+#appStage {
+  container: phone / inline-size;
+  overflow: clip;
+  overscroll-behavior: none;
+  width: 100dvw;
+  height: 100dvh;
+}
+
+canvas {
+  display: block;
+  touch-action: none;
+}
+
+.sheet-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+/* Sleek Neon Range Slider with >=44px invisible touch hit-slop */
+input[type="range"].neon-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].neon-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 14px var(--viz-primary, #22d3ee);
+  border: 2.5px solid var(--viz-primary, #22d3ee);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].neon-range::-webkit-slider-thumb:active {
+  transform: scale(1.28);
+}
+
+input[type="range"].neon-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 14px var(--viz-primary, #22d3ee);
+  border: 2.5px solid var(--viz-primary, #22d3ee);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+/* Subtle Shimmer Border for Vocal Button during AI background scan */
+@keyframes vocalShimmer {
+  0% {
+    box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.2), 0 0 8px var(--viz-secondary);
+    opacity: 0.65;
+  }
+  50% {
+    box-shadow: 0 0 0 2px var(--viz-secondary), 0 0 16px var(--viz-secondary);
+    opacity: 1;
+  }
+  100% {
+    box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.2), 0 0 8px var(--viz-secondary);
+    opacity: 0.65;
+  }
+}
+
+.vocal-loading {
+  animation: vocalShimmer 1.1s infinite ease-in-out;
+}
+
+/* Double-Tap Ripple Fade */
+@keyframes skipPop {
+  0% {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  25% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.15);
+    opacity: 0;
+  }
+}
+
+.skip-feedback {
+  animation: skipPop 0.6s ease-out forwards;
+}
+
+@container phone (inline-size > 520px) {
+  .player-dock {
+    padding: 10px 14px !important;
+  }
+  .dock-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    gap: 14px;
+    align-items: center;
+  }
+  .dock-grid > * + * {
+    margin-top: 0 !important;
+  }
+}

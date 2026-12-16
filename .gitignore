@@ -1,0 +1,27 @@
+# Environment & Secret Files (WAJIB DIBLOKIR)
+.deploy.env
+.env
+.env.*
+!.env.example
+*.cookies.txt
+yt_cookies.txt
+
+# Node & Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+*.local
+
+# Python & Backend
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

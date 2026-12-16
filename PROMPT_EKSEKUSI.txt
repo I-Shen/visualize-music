@@ -1,0 +1,28 @@
+Kerjakan proyek Website Visualisasi Musik 2D/3D Mobile-First langsung di dalam direktori kerja "D:/Antigravity Google AI/Project/Visualize Music".
+
+INSTRUKSI WAJIB SEBELUM MENULIS KODE:
+1. Baca secara penuh dua file acuan emas yang sudah 100% Design Sign-Off di folder tersebut:
+   - "D:/Antigravity Google AI/Project/Visualize Music/PRD.md" (Spesifikasi Arsitektur, Backend Streamer HTTP 206, AI Kurva Vokal Hugging Face Gratis, Lirik LRCLIB, dan 8 Standar Anti-Bug Mobile).
+   - "D:/Antigravity Google AI/Project/Visualize Music/UI_DESIGN_REFERENCE.html" (Acuan Emas UI/UX & Algoritma 7 Visualisasi 2D/3D).
+2. JANGAN tanya ulang spesifikasi dan JANGAN mengubah, mengurangi, atau mengimprovisasi ulang desain UI yang sudah dikunci. Tampilan aplikasi produksi yang dijalankan WAJIB SAMA PERSIS 1:1 dengan desain di dalam layar HP pada "UI_DESIGN_REFERENCE.html" (hilangkan hanya toolbar simulator luar dan bingkai bezel mockup HP sehingga antarmuka dalam berjalan penuh 100dvw x 100dvh secara responsif di layar smartphone vertikal 9:16, horizontal 16:9, maupun desktop).
+3. Pastikan seluruh detail interaksi mikro dari "UI_DESIGN_REFERENCE.html" & "PRD.md" terpasang utuh:
+   - Aliran Flexbox 3-Zona bebas tumpang-tindih + tidak ada teks teknis/status berisik di layar.
+   - Bar atas 1-Tap Clipboard Paste + proteksi fokus keyboard virtual (onPointerDown preventDefault pada tombol hapus "✕" & auto-hide player bawah saat mengetik) + auto-hide bar atas setelah musik berjalan 4 detik.
+   - Pemisahan gestur kanvas: geser jari (>10 px, dengan edge dead-zone 24 px & overscroll-behavior: none) untuk putar kamera 3D; single-tap (jeda 255 ms) untuk toggle tampil/sembunyi bar atas; double-tap/multi-tap kiri-kanan untuk lompat akumulasi -5s / +5s tanpa memunculkan bar atas.
+   - Kartu player glassmorphism bawah dengan tombol Play bulat gradasi 54 px, kontrol ramah jempol >= 44 px, gelembung waktu di atas jempol saat geser seekbar (dengan listener pelepasan global window pointerup/pointercancel/touchend), sakelar "Irama | Vokal" dengan animasi border shimmer saat pemindaian AI belakang layar berlangsung (fallback halus ke irama sampai kurva vokal siap), panah ganti cepat 7 gaya "< >", dan tombol bulat ganti warna cepat.
+   - Laci bawah (Bottom Sheet) 3-Tab ("Visual & Warna" dengan 7 gaya + 5 palet + Auto-Color thumbnail + 2 pemilih warna Objek & Latar dengan luminance clamp <= 16%; "Audio & EQ" dengan kecepatan Slowed/Normal/1.2x/Nightcore + Web Audio BiquadFilter Bass Boost & Vokal/Treble; serta "Koleksi" LocalStorage dengan filter Semua/Favorit + Bersihkan Riwayat).
+   - Integrasi lirik berjalan otomatis dari API gratis LRCLIB (otomatis terlipat bersih jika lagu instrumental/tanpa lirik) dan Screen Wake Lock API otomatis saat musik berputar (termasuk re-lock pada visibilitychange).
+
+TAHAPAN EKSEKUSI (SELESAIKAN TUNTAS DALAM 1X JALAN):
+Catatan Lingkungan Windows PC Ini: Node.js v24, Python 3.11, Git, dan FFmpeg sudah terpasang. Karena ExecutionPolicy PowerShell memblokir "npm.ps1", SELALU gunakan "npm.cmd" dan "npx.cmd" saat menjalankan perintah Node/Vite di terminal agar tidak gagal!
+
+Langsung bangun proyek secara terstruktur dari Fase 1 hingga Fase 4 sesuai PRD.md tanpa berhenti di tengah jalan:
+- Fase 1 & Fase 2: Bangun aplikasi "frontend/" (Vite + React + TypeScript + TailwindCSS) yang mereplikasi 1:1 tampilan, interaksi, Web Audio API engine, dan ke-7 visualisasi 2D/3D dari "UI_DESIGN_REFERENCE.html", lalu jalankan build/verifikasi agar bebas error.
+- Fase 3: Bangun "backend/" (FastAPI Python + Dockerfile port 7860 untuk Hugging Face Spaces Gratis: endpoint metadata YouTube, endpoint audio stream proxy HTTP 206 Byte-Range dengan dukungan cookies secret & yt-dlp, serta endpoint ekstraksi kurva energi vokal 16 kHz Mono + caching).
+- Fase 4: Buat workflow GitHub Actions di ".github/workflows/" (auto-deploy frontend ke GitHub Pages & auto-sync backend ke Hugging Face Spaces) beserta "README.md" panduan langkah demi langkah upload ke GitHub dan setup Hugging Face Space gratis.
+
+- Fase 5 (Auto-Deploy Live & Serahkan Link github.io Siap Pakai):
+  * Pastikan ".gitignore" memblokir ".deploy.env" dan ".env*" agar token rahasia tidak pernah ikut ter-upload ke GitHub publik.
+  * Baca kredensial/sesi login dari sistem (GitHub CLI "gh" / git credential / atau file global "D:/Antigravity Google AI/Project/.deploy.env" serta ".deploy.env" lokal jika ada, berupa GITHUB_USERNAME, GITHUB_TOKEN, REPO_NAME, HF_USERNAME, HF_TOKEN).
+  * Jika HF_TOKEN tersedia, otomatis buat dan deploy container Docker "backend/" ke Hugging Face Spaces Gratis menggunakan API Python "huggingface_hub" (port 7860, cpu-basic), lalu hubungkan URL live "https://<hf_username>-<space_name>.hf.space" tersebut sebagai default backend URL pada build produksi "frontend/" (disertai fallback mode demo & menu ubah URL backend jika server sedang bangun dari sleep).
+  * Konfigurasikan "base" path Vite di "frontend/vite.config.ts" agar sesuai dengan nama repository GitHub Pages ("/<repo_name>/"), inisialisasi Git lokal, buat repository GitHub, push seluruh source code ke branch "main", aktifkan GitHub Pages (melalui GitHub Actions workflow atau branch "gh-pages"), pantau sampai proses build & deploy GitHub Pages berstatus sukses (HTTP 200), lalu WAJIB berikan link akhir "https://<github_username>.github.io/<repo_name>/" yang sudah aktif dan langsung bisa dibuka serta dicoba dari browser HP.
