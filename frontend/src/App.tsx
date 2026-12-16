@@ -7,9 +7,13 @@ import { TopPasteBar } from './components/TopPasteBar';
 import { PALETTES, STYLES_CATALOG } from './constants';
 import {
   buildStreamUrl,
+  checkBackendHealth,
+  extractYouTubeVideoId,
   fetchVocalCurve,
   fetchYouTubeMetadata,
+  fetchYouTubeOEmbedMetadata,
   isDemoTrackUrl,
+  isDirectAudioUrl,
   isYouTubeUrl,
 } from './services/backendApi';
 import { fetchSyncedLyrics } from './services/lrclibApi';
@@ -314,10 +318,17 @@ export default function App() {
     };
 
     engine.onStreamError = () => {
-      // Smooth fallback to demo synth if backend is sleeping or stream fails
-      if (isPlayingRef.current) {
-        engine.setPlaying(true);
-      }
+      // Do not fall back to fake demo beats on external audio error
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      updateWakeLock(false);
+      resetTopBarAutoHide();
+    };
+
+    engine.onExternalPlayingChange = (playing) => {
+      isPlayingRef.current = playing;
+      setIsPlaying(playing);
+      updateWakeLock(playing);
     };
   }, [bassGain, vocalEqGain, speed, resetTopBarAutoHide, updateWakeLock]);
 
@@ -370,7 +381,8 @@ export default function App() {
       const viz = vizRef.current!;
 
       if (isPlayingRef.current && tr) {
-        if (engine.getMode() === 'stream') {
+        const engMode = engine.getMode();
+        if (engMode === 'stream' || engMode === 'youtube') {
           const st = engine.getStreamTime();
           if (st !== null && Number.isFinite(st)) {
             currentTimeRef.current = st;
@@ -488,19 +500,41 @@ export default function App() {
   }, []);
 
   const startRealYouTubeFlow = useCallback(
-    (ytUrl: string, trackId: string, fallbackPaletteIdx: number) => {
+    async (ytUrl: string, trackId: string, fallbackPaletteIdx: number) => {
       const engine = audioRef.current!;
       vocalAbortRef.current?.abort();
       const abortCtrl = new AbortController();
       vocalAbortRef.current = abortCtrl;
 
-      // 1. Instant audio stream + shimmer on Vocal pill
       setVocalReady(false);
       if (vocalTimerRef.current) window.clearTimeout(vocalTimerRef.current);
-      engine.loadStream(buildStreamUrl(backendUrl, ytUrl));
 
-      // 2. Parallel: Fetch Metadata + Auto-Color + LRCLIB Lyrics
-      fetchYouTubeMetadata(backendUrl, ytUrl).then(async (meta) => {
+      // Direct audio file link (.mp3, .m4a, .wav, etc.)
+      if (isDirectAudioUrl(ytUrl)) {
+        engine.loadStream(ytUrl, null);
+        engine.setPlaying(true);
+        setVocalReady(true);
+        return;
+      }
+
+      const videoId = extractYouTubeVideoId(ytUrl);
+      if (videoId) {
+        // Immediately stop any demo synth and start real YouTube audio inside user gesture
+        engine.loadYouTube(videoId);
+        engine.setPlaying(true);
+      }
+
+      const backendOnline = await checkBackendHealth(backendUrl);
+      if (abortCtrl.signal.aborted) return;
+
+      const applyMetaAndLyrics = async (
+        meta: {
+          title: string;
+          artist: string;
+          duration: number;
+          thumbnail: string;
+        } | null
+      ) => {
         if (abortCtrl.signal.aborted || !meta) return;
 
         setTracks((prev) =>
@@ -510,14 +544,13 @@ export default function App() {
                   ...t,
                   title: meta.title,
                   artist: meta.artist,
-                  duration: meta.duration || t.duration,
+                  duration: meta.duration > 0 ? meta.duration : t.duration,
                   thumbnail: meta.thumbnail,
                 }
               : t
           )
         );
 
-        // Auto-Color from YouTube Thumbnail
         if (meta.thumbnail) {
           const extracted = await extractPaletteFromThumbnail(meta.thumbnail);
           if (!abortCtrl.signal.aborted) {
@@ -529,7 +562,6 @@ export default function App() {
           }
         }
 
-        // Synced Lyrics from LRCLIB
         const lrcLines = await fetchSyncedLyrics(
           meta.title,
           meta.artist,
@@ -551,16 +583,36 @@ export default function App() {
               : t
           )
         );
-      });
+      };
 
-      // 3. Parallel: AI Vocal Curve extraction in background
-      fetchVocalCurve(backendUrl, ytUrl, abortCtrl.signal).then((curveData) => {
-        if (abortCtrl.signal.aborted) return;
-        if (curveData) {
-          engine.setVocalCurve(curveData);
-        }
+      if (backendOnline) {
+        // Path A: Upgrade to Full Backend HTTP 206 Stream + AI Vocal Curve
+        engine.loadStream(buildStreamUrl(backendUrl, ytUrl), videoId);
+        engine.setPlaying(true);
+
+        fetchYouTubeMetadata(backendUrl, ytUrl).then(async (meta) => {
+          const resolved = meta ?? (await fetchYouTubeOEmbedMetadata(ytUrl));
+          await applyMetaAndLyrics(resolved);
+        });
+
+        fetchVocalCurve(backendUrl, ytUrl, abortCtrl.signal).then((curveData) => {
+          if (abortCtrl.signal.aborted) return;
+          if (curveData) {
+            engine.setVocalCurve(curveData);
+          }
+          setVocalReady(true);
+        });
+      } else if (videoId) {
+        // Path B: Real YouTube IFrame Audio already started; fetch oEmbed metadata + LRCLIB lyrics
+        fetchYouTubeOEmbedMetadata(ytUrl).then(async (meta) => {
+          await applyMetaAndLyrics(meta);
+          if (!abortCtrl.signal.aborted) {
+            setVocalReady(true);
+          }
+        });
+      } else {
         setVocalReady(true);
-      });
+      }
     },
     [applyPaletteByIdx, backendUrl]
   );
@@ -582,11 +634,13 @@ export default function App() {
         targetTrack = tracksRef.current[existingIdx];
       } else {
         const autoIdx = tracksRef.current.length % PALETTES.length;
-        const demoFlag = isDemoTrackUrl(val) || !isYouTubeUrl(val);
+        const isExternal = isYouTubeUrl(val) || isDirectAudioUrl(val);
+        const demoFlag = isDemoTrackUrl(val) || !isExternal;
+        const vid = extractYouTubeVideoId(val);
         targetTrack = {
           id: 'custom_' + Date.now(),
-          title: 'YouTube Audio Stream',
-          artist: val.slice(-11),
+          title: vid ? 'Memuat YouTube...' : 'Audio Stream',
+          artist: vid || val.slice(-16),
           url: val,
           bpm: 126,
           baseNote: 233.08,
@@ -619,7 +673,6 @@ export default function App() {
         engine.setPlaying(true);
         triggerDemoVocalShimmer();
       } else {
-        engine.setPlaying(true);
         startRealYouTubeFlow(
           targetTrack.url,
           targetTrack.id,
@@ -693,7 +746,6 @@ export default function App() {
         engine.setPlaying(true);
         triggerDemoVocalShimmer();
       } else {
-        engine.setPlaying(true);
         startRealYouTubeFlow(tr.url, tr.id, tr.autoPaletteIdx || 0);
       }
       resetTopBarAutoHide();

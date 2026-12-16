@@ -1,4 +1,5 @@
 import type { ReactMode, TrackItem, VocalCurveData } from '../types';
+import { YouTubeIframeBridge } from './youtubeIframePlayer';
 
 const MELODY_SCALE = [1.0, 1.125, 1.25, 1.5, 1.667, 1.5, 1.25, 1.125];
 
@@ -19,7 +20,10 @@ export class MusicAudioEngine {
   private mediaSource: MediaElementAudioSourceNode | null = null;
   private fftData: Uint8Array<ArrayBuffer> | null = null;
 
-  private mode: 'demo' | 'stream' = 'demo';
+  private ytBridge = new YouTubeIframeBridge();
+  private fallbackVideoId: string | null = null;
+
+  private mode: 'demo' | 'stream' | 'youtube' = 'demo';
   private isPlaying = false;
   private speed = 1.0;
   private bassGain = 4;
@@ -37,6 +41,26 @@ export class MusicAudioEngine {
   public onStreamError?: () => void;
   public onStreamEnded?: () => void;
   public onStreamDuration?: (duration: number) => void;
+  public onExternalPlayingChange?: (playing: boolean) => void;
+
+  constructor() {
+    this.ytBridge.onDuration = (dur) => {
+      if (this.mode === 'youtube') {
+        this.onStreamDuration?.(dur);
+      }
+    };
+    this.ytBridge.onEnded = () => {
+      if (this.mode === 'youtube') {
+        this.onStreamEnded?.();
+      }
+    };
+    this.ytBridge.onPlayingChange = (playing) => {
+      if (this.mode === 'youtube') {
+        this.isPlaying = playing;
+        this.onExternalPlayingChange?.(playing);
+      }
+    };
+  }
 
   public unlock(): void {
     if (!this.audioCtx) {
@@ -97,8 +121,14 @@ export class MusicAudioEngine {
       el.preload = 'auto';
       el.addEventListener('error', () => {
         if (this.mode === 'stream') {
-          this.mode = 'demo';
-          this.onStreamError?.();
+          // NEVER silently fall back to fake synth beats for real YouTube links!
+          if (this.fallbackVideoId) {
+            const vid = this.fallbackVideoId;
+            this.fallbackVideoId = null;
+            this.loadYouTube(vid);
+          } else {
+            this.onStreamError?.();
+          }
         }
       });
       el.addEventListener('ended', () => {
@@ -131,7 +161,9 @@ export class MusicAudioEngine {
 
   public loadDemo(): void {
     this.mode = 'demo';
+    this.fallbackVideoId = null;
     this.vocalCurve = null;
+    this.ytBridge.stop();
     if (this.mediaEl) {
       this.mediaEl.pause();
       this.mediaEl.removeAttribute('src');
@@ -139,9 +171,24 @@ export class MusicAudioEngine {
     }
   }
 
-  public loadStream(streamUrl: string): void {
+  public loadYouTube(videoId: string): void {
+    this.mode = 'youtube';
+    this.fallbackVideoId = null;
+    this.vocalCurve = null;
+    if (this.mediaEl) {
+      this.mediaEl.pause();
+      this.mediaEl.removeAttribute('src');
+      this.mediaEl.load();
+    }
+    this.ytBridge.setPlaybackRate(this.speed);
+    this.ytBridge.load(videoId, this.isPlaying).catch(() => {});
+  }
+
+  public loadStream(streamUrl: string, fallbackVideoId?: string | null): void {
     this.unlock();
+    this.ytBridge.stop();
     this.mode = 'stream';
+    this.fallbackVideoId = fallbackVideoId ?? null;
     this.vocalCurve = null;
     const el = this.ensureMediaElement();
     el.pause();
@@ -150,7 +197,7 @@ export class MusicAudioEngine {
     el.load();
     if (this.isPlaying) {
       el.play().catch(() => {
-        // Autoplay fallback or stream failure handled gracefully
+        // If blocked or fails, error event handles YouTube fallback
       });
     }
   }
@@ -159,7 +206,7 @@ export class MusicAudioEngine {
     this.vocalCurve = data;
   }
 
-  public getMode(): 'demo' | 'stream' {
+  public getMode(): 'demo' | 'stream' | 'youtube' {
     return this.mode;
   }
 
@@ -172,9 +219,15 @@ export class MusicAudioEngine {
       }
       if (this.mode === 'stream' && this.mediaEl) {
         this.mediaEl.play().catch(() => {});
+      } else if (this.mode === 'youtube') {
+        this.ytBridge.play();
       }
-    } else if (this.mode === 'stream' && this.mediaEl) {
-      this.mediaEl.pause();
+    } else {
+      if (this.mode === 'stream' && this.mediaEl) {
+        this.mediaEl.pause();
+      } else if (this.mode === 'youtube') {
+        this.ytBridge.pause();
+      }
     }
   }
 
@@ -185,15 +238,17 @@ export class MusicAudioEngine {
       } catch {
         // ignore if metadata not yet loaded
       }
+    } else if (this.mode === 'youtube') {
+      this.ytBridge.seekTo(sec);
     }
   }
 
   public getStreamTime(): number | null {
-    if (this.mode === 'stream' && this.mediaEl && !this.mediaEl.paused) {
-      return this.mediaEl.currentTime;
-    }
     if (this.mode === 'stream' && this.mediaEl) {
       return this.mediaEl.currentTime;
+    }
+    if (this.mode === 'youtube') {
+      return this.ytBridge.getCurrentTime();
     }
     return null;
   }
@@ -203,6 +258,7 @@ export class MusicAudioEngine {
     if (this.mediaEl) {
       this.mediaEl.playbackRate = spd;
     }
+    this.ytBridge.setPlaybackRate(spd);
   }
 
   public setBassGain(db: number): void {
@@ -219,14 +275,14 @@ export class MusicAudioEngine {
     }
   }
 
-  private isDemoVocalSection(track: TrackItem, sec: number): boolean {
-    if (!track.hasLyrics) return false;
-    const loopSec = sec % 48;
+  private isVocalSection(track: TrackItem, sec: number, loop48: boolean): boolean {
+    if (!track.hasLyrics || track.lyrics.length === 0) return false;
+    const t = loop48 ? sec % 48 : sec;
     for (let i = 0; i < track.lyrics.length; i++) {
       const seg = track.lyrics[i];
-      if (loopSec >= seg.start && loopSec < seg.end) return seg.vocal;
+      if (t >= seg.start && t < seg.end) return seg.vocal;
     }
-    return true;
+    return false;
   }
 
   private triggerKick(time: number): void {
@@ -299,13 +355,17 @@ export class MusicAudioEngine {
   }
 
   private scheduleDemoSteps(track: TrackItem, currentTime: number): void {
+    // STRICT GUARD: Never emit synthetic beats unless explicitly in demo track mode
     if (!this.isPlaying || !this.audioCtx || this.mode !== 'demo') return;
     const stepDur = 60 / (track.bpm * this.speed) / 2;
     while (this.nextStepTime < this.audioCtx.currentTime + 0.12) {
       if (this.stepIndex % 2 === 0) this.triggerKick(this.nextStepTime);
       else this.triggerHat(this.nextStepTime);
 
-      if (this.isDemoVocalSection(track, currentTime) && this.stepIndex % 8 !== 7) {
+      if (
+        this.isVocalSection(track, currentTime, true) &&
+        this.stepIndex % 8 !== 7
+      ) {
         const ratio = MELODY_SCALE[this.stepIndex % MELODY_SCALE.length];
         this.triggerVocalNote(
           this.nextStepTime,
@@ -340,12 +400,10 @@ export class MusicAudioEngine {
     ) {
       this.analyser.getByteFrequencyData(this.fftData);
 
-      // Compute beat energy from low-frequency bins (0..10)
       let bassSum = 0;
       for (let i = 0; i < 10; i++) bassSum += this.fftData[i];
       const rawBeat = Math.min(1.0, bassSum / (10 * 210));
 
-      // Compute vocal energy from AI curve if ready, else mid-band fallback
       let rawVocal = rawBeat * 0.6;
       if (this.vocalCurve && this.vocalCurve.curve.length > 0) {
         const idx = Math.min(
@@ -372,7 +430,10 @@ export class MusicAudioEngine {
         if (useVocal) {
           const norm = i / 48;
           const bell = Math.exp(-Math.pow((norm - 0.45) * 3.1, 2));
-          target = (this.vocalEnergy * 0.85 * bell + normFft * this.vocalEnergy * 0.55) * sensitivity;
+          target =
+            (this.vocalEnergy * 0.85 * bell +
+              normFft * this.vocalEnergy * 0.55) *
+            sensitivity;
         } else {
           target = normFft * sensitivity * 1.05;
         }
@@ -387,24 +448,38 @@ export class MusicAudioEngine {
       };
     }
 
-    // Demo / Paused idle animation (1:1 with UI_DESIGN_REFERENCE.html)
-    const beatPeriod = 60 / track.bpm;
+    // YouTube IFrame mode (real YouTube audio plays from iframe; drive visuals smoothly)
+    // or Demo / Paused idle animation
+    const isDemoMode = this.mode === 'demo';
+    const beatPeriod = 60 / (track.bpm || 120);
     const beatPhase = (currentTime % beatPeriod) / beatPeriod;
     const rawBeat = this.isPlaying
-      ? Math.pow(Math.max(0, 1 - beatPhase * 2.05), 2.0) * 0.92 + 0.12
+      ? Math.pow(Math.max(0, 1 - beatPhase * 2.05), 2.0) * 0.88 +
+        0.14 +
+        0.08 * Math.sin(currentTime * 3.7)
       : 0.08 + 0.03 * Math.sin(secNow * 2);
 
-    const vocalActive = this.isDemoVocalSection(track, currentTime);
     let rawVocal = 0.05 + 0.02 * Math.sin(secNow * 2.4);
     if (this.isPlaying) {
-      if (vocalActive) {
-        rawVocal =
-          0.36 +
-          0.35 * Math.sin(currentTime * 6.5) +
-          0.22 * Math.cos(currentTime * 11.2);
-        rawVocal = Math.max(0.08, Math.min(1.0, rawVocal));
+      if (this.vocalCurve && this.vocalCurve.curve.length > 0) {
+        const idx = Math.min(
+          this.vocalCurve.curve.length - 1,
+          Math.max(0, Math.floor(currentTime * this.vocalCurve.fps))
+        );
+        rawVocal = this.vocalCurve.curve[idx];
       } else {
-        rawVocal = 0.02 + 0.012 * Math.sin(currentTime * 3.0);
+        const vocalActive = track.hasLyrics
+          ? this.isVocalSection(track, currentTime, isDemoMode)
+          : !isDemoMode;
+        if (vocalActive) {
+          rawVocal =
+            0.36 +
+            0.35 * Math.sin(currentTime * 6.5) +
+            0.22 * Math.cos(currentTime * 11.2);
+          rawVocal = Math.max(0.08, Math.min(1.0, rawVocal));
+        } else {
+          rawVocal = 0.02 + 0.012 * Math.sin(currentTime * 3.0);
+        }
       }
     }
 
@@ -444,6 +519,7 @@ export class MusicAudioEngine {
   }
 
   public dispose(): void {
+    this.ytBridge.dispose();
     if (this.mediaEl) {
       this.mediaEl.pause();
       this.mediaEl.removeAttribute('src');
