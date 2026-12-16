@@ -79,6 +79,7 @@ export class YouTubeIframeBridge {
   private pendingVideoId: string | null = null;
   private pendingPlay = false;
   private pendingRate = 1.0;
+  private cancelled = false;
 
   public onDuration?: (duration: number) => void;
   public onEnded?: () => void;
@@ -106,6 +107,7 @@ export class YouTubeIframeBridge {
   }
 
   public async load(videoId: string, autoplay: boolean): Promise<void> {
+    this.cancelled = false;
     this.pendingVideoId = videoId;
     this.pendingPlay = autoplay;
 
@@ -122,7 +124,7 @@ export class YouTubeIframeBridge {
     }
 
     await loadYouTubeIframeApi();
-    if (this.player) return;
+    if (this.cancelled || this.player) return;
 
     const targetEl = this.ensureContainer();
     const YT = window.YT;
@@ -146,6 +148,14 @@ export class YouTubeIframeBridge {
       events: {
         onReady: (ev) => {
           this.ready = true;
+          if (this.cancelled) {
+            try {
+              ev.target.stopVideo();
+            } catch {
+              // ignore
+            }
+            return;
+          }
           ev.target.unMute();
           ev.target.setVolume(100);
           ev.target.setPlaybackRate(this.pendingRate);
@@ -197,7 +207,9 @@ export class YouTubeIframeBridge {
   }
 
   public stop(): void {
+    this.cancelled = true;
     this.pendingPlay = false;
+    this.pendingVideoId = null;
     if (this.player && this.ready) {
       try {
         this.player.stopVideo();

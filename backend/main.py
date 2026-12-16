@@ -1,5 +1,6 @@
 import asyncio
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -29,7 +30,15 @@ app.add_middleware(
     ],
 )
 
-COOKIES_FILE = Path("/tmp/yt_cookies.txt")
+
+@app.middleware("http")
+async def add_pna_header(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
+
+
+COOKIES_FILE = Path(tempfile.gettempdir()) / "yt_cookies.txt"
 STREAM_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 CACHE_TTL_SECONDS = 20 * 60
 

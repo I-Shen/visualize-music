@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Dict, Any
 
@@ -9,7 +10,7 @@ import numpy as np
 from scipy.ndimage import median_filter
 from scipy.signal import stft
 
-CACHE_DIR = Path("/tmp/vm_vocal_cache")
+CACHE_DIR = Path(tempfile.gettempdir()) / "vm_vocal_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 TARGET_SR = 16000
@@ -19,7 +20,7 @@ N_FFT = 1024
 
 
 def _cache_path(video_key: str) -> Path:
-    digest = hashlib.sha256(video_key.encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(f"v2_{video_key}".encode("utf-8")).hexdigest()[:24]
     return CACHE_DIR / f"{digest}.json"
 
 
@@ -97,8 +98,8 @@ def compute_vocal_energy_curve(audio: np.ndarray) -> Dict[str, Any]:
     presence_energy = np.mean(harm_mag[presence_mask, :], axis=0)
     low_energy = np.mean(mag[low_mask, :], axis=0)
 
-    # Combine vocal formant energy while penalizing bass-only instrumental sections
-    combined = 0.65 * vocal_energy + 0.55 * presence_energy - 0.18 * low_energy
+    # Combine vocal formant energy while strongly penalizing bass & non-vocal instrumental sections
+    combined = 0.55 * vocal_energy + 0.65 * presence_energy - 0.30 * low_energy
     combined = np.maximum(0.0, combined)
 
     # Normalize robustly using 97th percentile
@@ -108,13 +109,14 @@ def compute_vocal_energy_curve(audio: np.ndarray) -> Dict[str, Any]:
     else:
         norm = np.zeros_like(combined)
 
-    # Soft noise-gate so instrumental gaps settle cleanly near 0.02
-    norm = np.where(norm < 0.14, norm * 0.25, norm)
+    # Stricter vocal gate so pure instrumental/music-only parts drop cleanly to 0.0
+    norm = np.where(norm < 0.24, 0.0, (norm - 0.24) / 0.76)
 
     # Smooth lightly with 3-frame moving average
     if norm.size >= 3:
         kernel = np.array([0.25, 0.5, 0.25], dtype=np.float32)
         norm = np.convolve(norm, kernel, mode="same")
+        norm = np.where(norm < 0.06, 0.0, norm)
 
     curve = [round(float(v), 3) for v in norm]
     return {

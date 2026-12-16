@@ -404,21 +404,39 @@ export class MusicAudioEngine {
       for (let i = 0; i < 10; i++) bassSum += this.fftData[i];
       const rawBeat = Math.min(1.0, bassSum / (10 * 210));
 
-      let rawVocal = rawBeat * 0.6;
+      let rawVocal = 0;
       if (this.vocalCurve && this.vocalCurve.curve.length > 0) {
         const idx = Math.min(
           this.vocalCurve.curve.length - 1,
           Math.max(0, Math.floor(currentTime * this.vocalCurve.fps))
         );
         rawVocal = this.vocalCurve.curve[idx];
+        // Cross-check with synced lyrics when available: suppress instrumental gaps
+        if (
+          track.hasLyrics &&
+          track.lyrics.length > 0 &&
+          !this.isVocalSection(track, currentTime, false)
+        ) {
+          rawVocal *= 0.15;
+        }
+        // Hard gate so instrumental sections stay completely still
+        if (rawVocal < 0.08) rawVocal = 0;
       } else {
         let midSum = 0;
         for (let i = 10; i < 36; i++) midSum += this.fftData[i];
         rawVocal = Math.min(1.0, midSum / (26 * 220));
+        if (
+          track.hasLyrics &&
+          track.lyrics.length > 0 &&
+          !this.isVocalSection(track, currentTime, false)
+        ) {
+          rawVocal = 0;
+        }
       }
 
       this.beatEnergy += (rawBeat - this.beatEnergy) * 0.28;
-      this.vocalEnergy += (rawVocal - this.vocalEnergy) * 0.25;
+      this.vocalEnergy += (rawVocal - this.vocalEnergy) * (rawVocal === 0 ? 0.45 : 0.28);
+      if (this.vocalEnergy < 0.015) this.vocalEnergy = 0;
 
       const activeEnergy =
         (useVocal ? this.vocalEnergy : this.beatEnergy) * sensitivity;
@@ -428,16 +446,21 @@ export class MusicAudioEngine {
         const normFft = this.fftData[binIdx] / 255;
         let target: number;
         if (useVocal) {
-          const norm = i / 48;
-          const bell = Math.exp(-Math.pow((norm - 0.45) * 3.1, 2));
-          target =
-            (this.vocalEnergy * 0.85 * bell +
-              normFft * this.vocalEnergy * 0.55) *
-            sensitivity;
+          if (this.vocalEnergy <= 0.02) {
+            target = 0;
+          } else {
+            const norm = i / 48;
+            const bell = Math.exp(-Math.pow((norm - 0.45) * 3.1, 2));
+            target =
+              (this.vocalEnergy * 0.85 * bell +
+                normFft * this.vocalEnergy * 0.55) *
+              sensitivity;
+          }
         } else {
           target = normFft * sensitivity * 1.05;
         }
-        this.freqBins[i] += (Math.min(1.3, target) - this.freqBins[i]) * 0.32;
+        this.freqBins[i] +=
+          (Math.min(1.3, target) - this.freqBins[i]) * (target === 0 ? 0.45 : 0.32);
       }
 
       return {
@@ -478,13 +501,14 @@ export class MusicAudioEngine {
             0.22 * Math.cos(currentTime * 11.2);
           rawVocal = Math.max(0.08, Math.min(1.0, rawVocal));
         } else {
-          rawVocal = 0.02 + 0.012 * Math.sin(currentTime * 3.0);
+          rawVocal = 0;
         }
       }
     }
 
     this.beatEnergy += (rawBeat - this.beatEnergy) * 0.26;
-    this.vocalEnergy += (rawVocal - this.vocalEnergy) * 0.22;
+    this.vocalEnergy += (rawVocal - this.vocalEnergy) * (rawVocal === 0 ? 0.45 : 0.22);
+    if (this.vocalEnergy < 0.015) this.vocalEnergy = 0;
 
     const activeEnergy =
       (useVocal ? this.vocalEnergy : this.beatEnergy) * sensitivity;
@@ -494,9 +518,13 @@ export class MusicAudioEngine {
       let target = 0.06 + 0.03 * Math.sin(secNow * 2.5 + i * 0.35);
       if (this.isPlaying) {
         if (useVocal) {
-          const bell = Math.exp(-Math.pow((norm - 0.45) * 3.3, 2));
-          const ripple = 0.65 + 0.35 * Math.sin(currentTime * 9 + i * 0.45);
-          target = this.vocalEnergy * bell * ripple * sensitivity;
+          if (this.vocalEnergy <= 0.02) {
+            target = 0;
+          } else {
+            const bell = Math.exp(-Math.pow((norm - 0.45) * 3.3, 2));
+            const ripple = 0.65 + 0.35 * Math.sin(currentTime * 9 + i * 0.45);
+            target = this.vocalEnergy * bell * ripple * sensitivity;
+          }
         } else {
           const bassWeight = Math.pow(1 - norm * 0.72, 1.45);
           const wave =

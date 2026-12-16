@@ -263,9 +263,17 @@ export default function App() {
   useEffect(() => {
     const closeScrub = () => setScrubbing(false);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && isPlayingRef.current) {
-        wakeLockRef.current = null;
-        updateWakeLock(true);
+      if (document.visibilityState === 'visible') {
+        // Immediately resync playback clock for lyrics & vocal curve after returning from background tab
+        const synced = audioRef.current?.getStreamTime();
+        if (synced !== null && synced !== undefined && Number.isFinite(synced)) {
+          currentTimeRef.current = synced;
+          setCurrentTime(synced);
+        }
+        if (isPlayingRef.current) {
+          wakeLockRef.current = null;
+          updateWakeLock(true);
+        }
       }
     };
     window.addEventListener('pointerup', closeScrub);
@@ -518,11 +526,8 @@ export default function App() {
       }
 
       const videoId = extractYouTubeVideoId(ytUrl);
-      if (videoId) {
-        // Immediately stop any demo synth and start real YouTube audio inside user gesture
-        engine.loadYouTube(videoId);
-        engine.setPlaying(true);
-      }
+      // Stop any previous playback cleanly before checking backend so demo/iframe never overlaps
+      engine.setPlaying(false);
 
       const backendOnline = await checkBackendHealth(backendUrl);
       if (abortCtrl.signal.aborted) return;
@@ -603,7 +608,9 @@ export default function App() {
           setVocalReady(true);
         });
       } else if (videoId) {
-        // Path B: Real YouTube IFrame Audio already started; fetch oEmbed metadata + LRCLIB lyrics
+        // Path B: Backend offline -> play real YouTube IFrame audio + oEmbed metadata + LRCLIB lyrics
+        engine.loadYouTube(videoId);
+        engine.setPlaying(true);
         fetchYouTubeOEmbedMetadata(ytUrl).then(async (meta) => {
           await applyMetaAndLyrics(meta);
           if (!abortCtrl.signal.aborted) {
@@ -966,7 +973,7 @@ export default function App() {
   if (currentTrack?.hasLyrics && currentTrack.lyrics.length > 0) {
     const isDemo = currentTrack.isDemo || isDemoTrackUrl(currentTrack.url);
     const tSec = isDemo ? currentTime % 48 : currentTime;
-    let idx = 0;
+    let idx = -1;
     for (let i = 0; i < currentTrack.lyrics.length; i++) {
       if (
         tSec >= currentTrack.lyrics[i].start &&
@@ -976,14 +983,27 @@ export default function App() {
         break;
       }
     }
-    lyricCurr = currentTrack.lyrics[idx]?.text ?? '';
-    const nextCandidate =
-      idx < currentTrack.lyrics.length - 1
-        ? currentTrack.lyrics[idx + 1].text
-        : isDemo
-          ? currentTrack.lyrics[0].text
-          : '';
-    lyricNext = nextCandidate === '♪  ♪  ♪' ? '' : nextCandidate;
+    if (idx === -1) {
+      // Before the first lyric timestamp (instrumental intro)
+      if (tSec < currentTrack.lyrics[0].start) {
+        lyricCurr = '♪  ♪  ♪';
+        const firstTxt = currentTrack.lyrics[0].text;
+        lyricNext = firstTxt === '♪  ♪  ♪' ? '' : firstTxt;
+      } else {
+        // After the last lyric timestamp (instrumental outro)
+        lyricCurr = '♪  ♪  ♪';
+        lyricNext = '';
+      }
+    } else {
+      lyricCurr = currentTrack.lyrics[idx]?.text ?? '';
+      const nextCandidate =
+        idx < currentTrack.lyrics.length - 1
+          ? currentTrack.lyrics[idx + 1].text
+          : isDemo
+            ? currentTrack.lyrics[0].text
+            : '';
+      lyricNext = nextCandidate === '♪  ♪  ♪' ? '' : nextCandidate;
+    }
   }
 
   return (

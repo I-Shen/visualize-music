@@ -245,10 +245,9 @@ export class VisualizerEngine {
     ctx.shadowColor = palette.primary;
 
     for (let i = 0; i < count; i++) {
-      const mirrorIdx =
-        i < count / 2 ? (count / 2 - 1 - i) * 2 : (i - count / 2) * 2;
-      const val = freqBins[Math.min(47, mirrorIdx)];
-      const h = Math.max(6, val * maxH);
+      const binIdx = Math.min(47, Math.floor((i / (count - 1)) * 47));
+      const val = freqBins[binIdx];
+      const h = Math.max(4, val * maxH);
       const x = startX + i * stepW;
 
       ctx.fillStyle = barGrad;
