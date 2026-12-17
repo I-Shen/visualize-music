@@ -2,6 +2,7 @@ export type StyleId =
   | 'bars2d'
   | 'ring2d'
   | 'wave2d'
+  | 'pulse2d'
   | 'sphere3d'
   | 'terrain3d'
   | 'galaxy3d'

@@ -74,6 +74,13 @@ export class VisualizerEngine {
   private lowFpsSeconds = 0;
   private highFpsSeconds = 0;
 
+  // Scrolling EKG / Heartbeat continuous waveform recorder (Left -> Right)
+  private readonly ekgHistory = new Float32Array(210);
+  private ekgSampleAccum = 0;
+  private ekgPhase = 0;
+  private ekgQrsTimer = 0;
+  private ekgQrsAmp = 0;
+
   constructor() {
     for (let b = 0; b < 26; b++) {
       this.bokehList.push({
@@ -182,6 +189,8 @@ export class VisualizerEngine {
       this.drawRing2D(ctx, cw, ch, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'wave2d') {
       this.drawWave2D(ctx, cw, fy, dynPrimary, dynSecondary, params);
+    } else if (styleId === 'pulse2d') {
+      this.drawPulseEKG2D(ctx, cw, ch, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'sphere3d') {
       this.drawSphere3D(ctx, cw, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'terrain3d') {
@@ -405,6 +414,149 @@ export class VisualizerEngine {
       ctx.lineWidth = lay.width;
       ctx.stroke();
     }
+    ctx.shadowBlur = 0;
+  }
+
+  /**
+   * 2D Pulse EKG (Continuous Left-to-Right Scrolling Waveform Recorder)
+   * Records audio energy & beatFlux onset spikes continuously while playing,
+   * drawing a smooth curved bipolar heartbeat trace flowing left -> right.
+   */
+  private drawPulseEKG2D(
+    ctx: CanvasRenderingContext2D,
+    cw: number,
+    ch: number,
+    cy: number,
+    isLandscape: boolean,
+    dynPrimary: string,
+    dynSecondary: string,
+    params: RenderParams
+  ): void {
+    const { activeEnergy, beatFlux, centroid, stereoBalance, isPlaying, dt } =
+      params;
+
+    const len = this.ekgHistory.length;
+    const stepInterval = 1 / 55; // Fixed 55 samples/sec for consistent scroll speed
+
+    if (isPlaying) {
+      this.ekgSampleAccum += dt;
+      while (this.ekgSampleAccum >= stepInterval) {
+        this.ekgSampleAccum -= stepInterval;
+
+        // Shift recorded history from LEFT (index 0) -> RIGHT (index len - 1)
+        for (let i = len - 1; i > 0; i--) {
+          this.ekgHistory[i] = this.ekgHistory[i - 1];
+        }
+
+        // Trigger sharp bipolar QRS heartbeat complex on strong beatFlux onset
+        if (beatFlux > 0.34 && this.ekgQrsTimer <= 0 && activeEnergy > 0.04) {
+          this.ekgQrsTimer = 1.0;
+          this.ekgQrsAmp = Math.min(1.25, 0.55 + beatFlux * 0.65 + activeEnergy * 0.35);
+        }
+
+        let sample = 0;
+        if (activeEnergy <= 0.025) {
+          // Clean flatline during silent / instrumental-only vocal gaps
+          sample = 0;
+          this.ekgQrsTimer = Math.max(0, this.ekgQrsTimer - 0.16);
+        } else {
+          // Harmonic organic oscillation driven by activeEnergy + spectral centroid
+          this.ekgPhase += 0.34 + centroid * 0.28 + activeEnergy * 0.15;
+          const harmonicRipple =
+            Math.sin(this.ekgPhase) * 0.36 +
+            Math.sin(this.ekgPhase * 2.15 + stereoBalance) * 0.16;
+
+          let qrsPulse = 0;
+          if (this.ekgQrsTimer > 0) {
+            const p = 1 - this.ekgQrsTimer; // 0..1 across spike duration
+            // Classic curved EKG spike: small dip -> tall peak -> deep trough -> recovery wave
+            if (p < 0.18) {
+              qrsPulse = -Math.sin((p / 0.18) * Math.PI) * 0.28;
+            } else if (p < 0.48) {
+              qrsPulse = Math.sin(((p - 0.18) / 0.30) * Math.PI) * 1.15;
+            } else if (p < 0.74) {
+              qrsPulse = -Math.sin(((p - 0.48) / 0.26) * Math.PI) * 0.82;
+            } else {
+              qrsPulse = Math.sin(((p - 0.74) / 0.26) * Math.PI) * 0.32;
+            }
+            qrsPulse *= this.ekgQrsAmp;
+            this.ekgQrsTimer = Math.max(0, this.ekgQrsTimer - 0.085);
+          }
+
+          sample = Math.max(
+            -1.25,
+            Math.min(1.25, harmonicRipple * Math.min(1.1, activeEnergy * 0.95) + qrsPulse)
+          );
+        }
+
+        this.ekgHistory[0] = sample;
+      }
+    }
+
+    const padX = Math.max(14, cw * 0.04);
+    const drawW = cw - padX * 2;
+    const maxAmp = (isLandscape ? ch * 0.21 : ch * 0.17);
+
+    // Subtle baseline guide
+    ctx.beginPath();
+    ctx.moveTo(padX, cy);
+    ctx.lineTo(padX + drawW, cy);
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Build smooth curved path using quadratic midpoint interpolation
+    const buildCurvePath = () => {
+      ctx.beginPath();
+      for (let i = 0; i < len; i++) {
+        const x = padX + (i / (len - 1)) * drawW;
+        // Gentle taper at far right tail so waves exit smoothly
+        const tailFade = i > len - 18 ? (len - 1 - i) / 18 : 1;
+        const y = cy - this.ekgHistory[i] * maxAmp * tailFade;
+
+        if (i === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          const prevX = padX + ((i - 1) / (len - 1)) * drawW;
+          const prevFade = i - 1 > len - 18 ? (len - 1 - (i - 1)) / 18 : 1;
+          const prevY = cy - this.ekgHistory[i - 1] * maxAmp * prevFade;
+          const midX = (prevX + x) * 0.5;
+          const midY = (prevY + y) * 0.5;
+          ctx.quadraticCurveTo(prevX, prevY, midX, midY);
+        }
+      }
+    };
+
+    const lineGrad = ctx.createLinearGradient(padX, cy, padX + drawW, cy);
+    lineGrad.addColorStop(0, dynPrimary);
+    lineGrad.addColorStop(0.55, dynSecondary);
+    lineGrad.addColorStop(1, dynPrimary + '55');
+
+    // Outer neon glow curve
+    buildCurvePath();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = 3.2;
+    ctx.shadowBlur = this.lowPower ? 0 : 16 + beatFlux * 8;
+    ctx.shadowColor = dynPrimary;
+    ctx.stroke();
+
+    // Crisp bright inner core
+    buildCurvePath();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ffffffcc';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Glowing live emitter head on the left edge where new audio is recorded
+    const headY = cy - this.ekgHistory[0] * maxAmp;
+    ctx.beginPath();
+    ctx.arc(padX, headY, 4.2 + beatFlux * 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowBlur = this.lowPower ? 0 : 14;
+    ctx.shadowColor = dynPrimary;
+    ctx.fill();
     ctx.shadowBlur = 0;
   }
 

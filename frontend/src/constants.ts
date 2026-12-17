@@ -8,6 +8,7 @@ export const STYLES_CATALOG: StyleMeta[] = [
   { id: 'bars2d', name: 'Neon Spectrum', tag: '2D' },
   { id: 'ring2d', name: 'Radial Halo', tag: '2D' },
   { id: 'wave2d', name: 'Aurora Waves', tag: '2D' },
+  { id: 'pulse2d', name: 'Pulse EKG', tag: '2D' },
   { id: 'sphere3d', name: 'Plasma Orb', tag: '3D' },
   { id: 'terrain3d', name: 'Synth Horizon', tag: '3D' },
   { id: 'galaxy3d', name: 'Supernova', tag: '3D' },
