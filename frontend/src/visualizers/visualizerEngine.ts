@@ -25,6 +25,9 @@ export interface RenderParams {
   styleId: StyleId;
   palette: Palette;
   activeEnergy: number;
+  beatFlux: number;
+  centroid: number;
+  stereoBalance: number;
   freqBins: Float32Array;
   isPlaying: boolean;
   currentTime: number;
@@ -37,6 +40,29 @@ interface ProjectedPoint {
   sx: number;
   sy: number;
   scale: number;
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const c = hex.replace('#', '');
+  if (c.length !== 6) return [34, 211, 238];
+  const r = parseInt(c.substring(0, 2), 16);
+  const g = parseInt(c.substring(2, 4), 16);
+  const b = parseInt(c.substring(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return [34, 211, 238];
+  }
+  return [r, g, b];
+}
+
+function lerpHexColor(hexA: string, hexB: string, t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const [r1, g1, b1] = parseHexRgb(hexA);
+  const [r2, g2, b2] = parseHexRgb(hexB);
+  const r = Math.round(r1 + (r2 - r1) * clamped);
+  const g = Math.round(g1 + (g2 - g1) * clamped);
+  const b = Math.round(b1 + (b2 - b1) * clamped);
+  const toH = (n: number) => n.toString(16).padStart(2, '0');
+  return `#${toH(r)}${toH(g)}${toH(b)}`;
 }
 
 export class VisualizerEngine {
@@ -100,22 +126,31 @@ export class VisualizerEngine {
 
     const isLandscape = cw > 520;
     const fy = isLandscape ? ch * 0.36 : ch * 0.34;
-    const { palette, activeEnergy, secNow, styleId, isPlaying, currentTime } =
-      params;
+    const {
+      palette,
+      activeEnergy,
+      beatFlux,
+      centroid,
+      stereoBalance,
+      secNow,
+      styleId,
+      isPlaying,
+      currentTime,
+    } = params;
+
+    // Centroid-driven dynamic tint blending between primary & secondary
+    const dynPrimary = lerpHexColor(palette.primary, palette.secondary, centroid * 0.38);
+    const dynSecondary = lerpHexColor(palette.secondary, palette.primary, centroid * 0.28);
 
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, cw, ch);
 
-    const aura1 = ctx.createRadialGradient(
-      cw * 0.45,
-      fy,
-      8,
-      cw * 0.48,
-      fy,
-      Math.max(cw, ch) * 0.65
-    );
-    aura1.addColorStop(0, palette.primary + '38');
-    aura1.addColorStop(0.55, palette.secondary + '18');
+    // Stereo-reactive background aura with beatFlux bloom
+    const auraX = cw * (0.48 + stereoBalance * 0.11);
+    const auraRadius = Math.max(cw, ch) * (0.62 + beatFlux * 0.14);
+    const aura1 = ctx.createRadialGradient(auraX, fy, 8, auraX, fy, auraRadius);
+    aura1.addColorStop(0, dynPrimary + '3c');
+    aura1.addColorStop(0.55, dynSecondary + '1a');
     aura1.addColorStop(1, 'transparent');
     ctx.fillStyle = aura1;
     ctx.fillRect(0, 0, cw, ch);
@@ -125,28 +160,30 @@ export class VisualizerEngine {
     for (let k = 0; k < bokehCount; k++) {
       const bk = this.bokehList[k];
       const by = (((bk.y - secNow * bk.spd) % 0.72) + 0.72) % 0.72;
-      const bx = bk.x + Math.sin(secNow * 0.8 + bk.phase) * 0.03;
+      const bx =
+        bk.x +
+        Math.sin(secNow * 0.8 + bk.phase) * 0.03 +
+        stereoBalance * 0.025;
       ctx.beginPath();
       ctx.arc(
         bx * cw,
         by * ch,
-        bk.r * (0.8 + activeEnergy * 0.35),
+        bk.r * (0.8 + activeEnergy * 0.32 + beatFlux * 0.22),
         0,
         Math.PI * 2
       );
-      ctx.fillStyle =
-        k % 2 === 0 ? palette.primary + '44' : palette.secondary + '44';
+      ctx.fillStyle = k % 2 === 0 ? dynPrimary + '44' : dynSecondary + '44';
       ctx.fill();
     }
 
     if (styleId === 'bars2d') {
-      this.drawBars2D(ctx, cw, ch, fy, isLandscape, params);
+      this.drawBars2D(ctx, cw, ch, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'ring2d') {
-      this.drawRing2D(ctx, cw, ch, fy, isLandscape, params);
+      this.drawRing2D(ctx, cw, ch, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'wave2d') {
-      this.drawWave2D(ctx, cw, fy, params);
+      this.drawWave2D(ctx, cw, fy, dynPrimary, dynSecondary, params);
     } else if (styleId === 'sphere3d') {
-      this.drawSphere3D(ctx, cw, fy, isLandscape, params);
+      this.drawSphere3D(ctx, cw, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'terrain3d') {
       this.drawTerrain3D(
         ctx,
@@ -154,10 +191,12 @@ export class VisualizerEngine {
         fy,
         isLandscape,
         isPlaying ? currentTime : secNow * 0.35,
+        dynPrimary,
+        dynSecondary,
         params
       );
     } else if (styleId === 'galaxy3d') {
-      this.drawGalaxy3D(ctx, cw, fy, isLandscape, params);
+      this.drawGalaxy3D(ctx, cw, fy, isLandscape, dynPrimary, dynSecondary, params);
     } else if (styleId === 'tunnel3d') {
       this.drawTunnel3D(
         ctx,
@@ -165,6 +204,8 @@ export class VisualizerEngine {
         fy,
         isLandscape,
         isPlaying ? currentTime : secNow * 0.4,
+        dynPrimary,
+        dynSecondary,
         params
       );
     }
@@ -177,10 +218,12 @@ export class VisualizerEngine {
     cw: number,
     fy: number,
     isLandscape: boolean,
-    camera: CameraState
+    camera: CameraState,
+    stereoOffset = 0
   ): ProjectedPoint | null {
-    const cosY = Math.cos(camera.rotY);
-    const sinY = Math.sin(camera.rotY);
+    const rotY = camera.rotY + stereoOffset * 0.18;
+    const cosY = Math.cos(rotY);
+    const sinY = Math.sin(rotY);
     const x1 = x * cosY - z * sinY;
     const z1 = z * cosY + x * sinY;
 
@@ -226,24 +269,27 @@ export class VisualizerEngine {
     ch: number,
     cy: number,
     isLandscape: boolean,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, freqBins } = params;
+    const { freqBins, beatFlux, stereoBalance } = params;
     const count = 28;
     const totalW = Math.min(cw * 0.86, 460);
-    const startX = (cw - totalW) * 0.5;
+    const startX = (cw - totalW) * 0.5 + stereoBalance * 8;
     const stepW = totalW / count;
     const barW = stepW * 0.64;
     const maxH = isLandscape ? ch * 0.24 : ch * 0.2;
 
     const barGrad = ctx.createLinearGradient(0, cy - maxH, 0, cy);
-    barGrad.addColorStop(0, palette.secondary);
-    barGrad.addColorStop(1, palette.primary);
+    barGrad.addColorStop(0, dynSecondary);
+    barGrad.addColorStop(1, dynPrimary);
 
-    const glow = this.lowPower ? 0 : 16;
+    const glow = this.lowPower ? 0 : 14 + Math.min(10, beatFlux * 10);
     ctx.shadowBlur = glow;
-    ctx.shadowColor = palette.primary;
+    ctx.shadowColor = dynPrimary;
 
+    // 1-sided linear spectrum (Left = Bass -> Mid = Vocal -> Right = Treble)
     for (let i = 0; i < count; i++) {
       const binIdx = Math.min(47, Math.floor((i / (count - 1)) * 47));
       const val = freqBins[binIdx];
@@ -254,13 +300,13 @@ export class VisualizerEngine {
       this.drawRoundedBar(ctx, x, cy - h, barW, h, 99);
 
       ctx.shadowBlur = 0;
-      ctx.fillStyle = palette.primary + '40';
-      this.drawRoundedBar(ctx, x, cy + 5, barW, Math.max(4, h * 0.45), 99);
+      ctx.fillStyle = dynPrimary + '40';
+      this.drawRoundedBar(ctx, x, cy + 5, barW, Math.max(3, h * 0.45), 99);
       ctx.shadowBlur = glow;
     }
 
-    ctx.fillStyle = '#ffffffaa';
-    ctx.fillRect(startX, cy + 1, totalW, 1.5);
+    ctx.fillStyle = beatFlux > 0.45 ? '#ffffffdd' : '#ffffffaa';
+    ctx.fillRect(startX, cy + 1, totalW, 1.5 + Math.min(1.5, beatFlux));
     ctx.shadowBlur = 0;
   }
 
@@ -270,51 +316,49 @@ export class VisualizerEngine {
     ch: number,
     cy: number,
     isLandscape: boolean,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, activeEnergy, freqBins, secNow } = params;
-    const cx = cw * 0.5;
+    const { activeEnergy, beatFlux, stereoBalance, freqBins, secNow } = params;
+    const cx = cw * 0.5 + stereoBalance * 14;
     const baseR =
-      Math.min(cw, ch) * (isLandscape ? 0.15 : 0.16) + activeEnergy * 10;
+      Math.min(cw, ch) * (isLandscape ? 0.15 : 0.16) +
+      activeEnergy * 9 +
+      beatFlux * 8;
 
+    // Outer Onset Shockwave Ring driven by beatFlux
     ctx.beginPath();
-    ctx.arc(cx, cy, baseR + 24 + activeEnergy * 24, 0, Math.PI * 2);
-    ctx.strokeStyle = palette.secondary + '33';
-    ctx.lineWidth = 1.5;
+    ctx.arc(cx, cy, baseR + 22 + activeEnergy * 20 + beatFlux * 26, 0, Math.PI * 2);
+    ctx.strokeStyle = dynSecondary + (beatFlux > 0.35 ? '66' : '33');
+    ctx.lineWidth = 1.5 + beatFlux * 1.4;
     ctx.stroke();
 
-    const innerGrad = ctx.createRadialGradient(
-      cx,
-      cy,
-      4,
-      cx,
-      cy,
-      baseR * 0.85
-    );
-    innerGrad.addColorStop(0, palette.secondary + '88');
-    innerGrad.addColorStop(1, palette.primary + '22');
+    const innerGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, baseR * 0.85);
+    innerGrad.addColorStop(0, dynSecondary + '88');
+    innerGrad.addColorStop(1, dynPrimary + '22');
     ctx.beginPath();
     ctx.arc(cx, cy, baseR * 0.82, 0, Math.PI * 2);
     ctx.fillStyle = innerGrad;
     ctx.fill();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = palette.primary;
+    ctx.strokeStyle = dynPrimary;
     ctx.stroke();
 
     const spokes = 48;
     ctx.shadowBlur = this.lowPower ? 0 : 14;
-    ctx.shadowColor = palette.primary;
+    ctx.shadowColor = dynPrimary;
     ctx.lineCap = 'round';
     ctx.lineWidth = 3.4;
     for (let i = 0; i < spokes; i++) {
-      const ang = (i / spokes) * Math.PI * 2 + secNow * 0.25;
+      const ang = (i / spokes) * Math.PI * 2 + secNow * 0.25 + stereoBalance * 0.2;
       const amp = freqBins[i] * (isLandscape ? 46 : 62);
       const r1 = baseR + 4;
       const r2 = r1 + 5 + amp;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
       ctx.lineTo(cx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2);
-      ctx.strokeStyle = i % 2 === 0 ? palette.primary : palette.secondary;
+      ctx.strokeStyle = i % 2 === 0 ? dynPrimary : dynSecondary;
       ctx.stroke();
     }
     ctx.lineCap = 'butt';
@@ -325,33 +369,34 @@ export class VisualizerEngine {
     ctx: CanvasRenderingContext2D,
     cw: number,
     cy: number,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, activeEnergy, isPlaying, currentTime, secNow } = params;
+    const { activeEnergy, beatFlux, stereoBalance, isPlaying, currentTime, secNow } =
+      params;
     const t = isPlaying ? currentTime : secNow * 0.4;
+    const punch = Math.max(0.18, activeEnergy + beatFlux * 0.35);
     const layers = [
-      { color: palette.primary, amp: 76, freq: 0.017, speed: 4.8, width: 3.5 },
-      {
-        color: palette.secondary,
-        amp: 58,
-        freq: 0.023,
-        speed: -3.6,
-        width: 2.5,
-      },
+      { color: dynPrimary, amp: 76, freq: 0.017, speed: 4.8, width: 3.5 },
+      { color: dynSecondary, amp: 58, freq: 0.023, speed: -3.6, width: 2.5 },
       { color: '#ffffffcc', amp: 36, freq: 0.031, speed: 6.2, width: 1.6 },
     ];
     ctx.shadowBlur = this.lowPower ? 0 : 16;
-    ctx.shadowColor = palette.primary;
+    ctx.shadowColor = dynPrimary;
     for (let l = 0; l < layers.length; l++) {
       const lay = layers[l];
       ctx.beginPath();
       for (let x = 0; x <= cw; x += 6) {
-        const env = Math.sin((x / cw) * Math.PI);
+        const normX = x / cw;
+        const env = Math.sin(normX * Math.PI);
+        const tiltY = (normX - 0.5) * stereoBalance * 28;
         const y =
           cy +
-          Math.sin(x * lay.freq + t * lay.speed) *
+          tiltY +
+          Math.sin(x * lay.freq + t * lay.speed + stereoBalance * 1.4) *
             lay.amp *
-            Math.max(0.18, activeEnergy) *
+            punch *
             env;
         if (x === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
@@ -368,12 +413,14 @@ export class VisualizerEngine {
     cw: number,
     fy: number,
     isLandscape: boolean,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, activeEnergy, secNow: t, camera } = params;
+    const { activeEnergy, beatFlux, stereoBalance, secNow: t, camera } = params;
     const latSteps = this.lowPower ? 9 : 12;
     const lonSteps = this.lowPower ? 16 : 22;
-    const baseR = 104;
+    const baseR = 104 + beatFlux * 14;
     ctx.lineWidth = 1.35;
 
     for (let i = 1; i < latSteps; i++) {
@@ -384,8 +431,7 @@ export class VisualizerEngine {
         const phi = (j / lonSteps) * Math.PI * 2;
         const deform =
           1 +
-          activeEnergy *
-            0.34 *
+          (activeEnergy * 0.32 + beatFlux * 0.16) *
             Math.sin(theta * 4 + t * 4.2) *
             Math.cos(phi * 3 - t * 3.2);
         const r = baseR * deform;
@@ -396,7 +442,8 @@ export class VisualizerEngine {
           cw,
           fy,
           isLandscape,
-          camera
+          camera,
+          stereoBalance
         );
         if (p) {
           if (!started) {
@@ -411,7 +458,7 @@ export class VisualizerEngine {
           }
         }
       }
-      ctx.strokeStyle = i % 2 === 0 ? palette.primary : palette.secondary;
+      ctx.strokeStyle = i % 2 === 0 ? dynPrimary : dynSecondary;
       ctx.stroke();
     }
   }
@@ -422,18 +469,20 @@ export class VisualizerEngine {
     fy: number,
     isLandscape: boolean,
     t: number,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, activeEnergy, freqBins, camera } = params;
-    const sunR = 44 + activeEnergy * 10;
+    const { activeEnergy, beatFlux, stereoBalance, freqBins, camera } = params;
+    const sunR = 44 + activeEnergy * 9 + beatFlux * 10;
     const sunGrad = ctx.createLinearGradient(0, fy - 80, 0, fy + 10);
-    sunGrad.addColorStop(0, palette.secondary);
-    sunGrad.addColorStop(1, palette.primary);
+    sunGrad.addColorStop(0, dynSecondary);
+    sunGrad.addColorStop(1, dynPrimary);
     ctx.beginPath();
-    ctx.arc(cw * 0.5, fy - 28, sunR, 0, Math.PI * 2);
+    ctx.arc(cw * 0.5 + stereoBalance * 10, fy - 28, sunR, 0, Math.PI * 2);
     ctx.fillStyle = sunGrad;
-    ctx.shadowBlur = this.lowPower ? 0 : 24;
-    ctx.shadowColor = palette.secondary;
+    ctx.shadowBlur = this.lowPower ? 0 : 22 + beatFlux * 12;
+    ctx.shadowColor = dynSecondary;
     ctx.fill();
     ctx.shadowBlur = 0;
 
@@ -451,8 +500,17 @@ export class VisualizerEngine {
         const gz = (rz - scroll - rows * 0.42) * spacing;
         const valley = Math.abs(cxIdx - (cols - 1) * 0.5) / (cols * 0.5);
         const binVal = freqBins[(cxIdx * 3) % 48];
-        const gy = 62 - valley * binVal * 88 * (0.4 + activeEnergy * 0.7);
-        const p = this.project3D(gx, gy, gz, cw, fy, isLandscape, camera);
+        const gy = 62 - valley * binVal * 88 * (0.42 + activeEnergy * 0.65);
+        const p = this.project3D(
+          gx,
+          gy,
+          gz,
+          cw,
+          fy,
+          isLandscape,
+          camera,
+          stereoBalance * 0.6
+        );
         if (p) {
           if (!started) {
             ctx.moveTo(p.sx, p.sy);
@@ -462,7 +520,7 @@ export class VisualizerEngine {
           }
         }
       }
-      ctx.strokeStyle = rz % 2 === 0 ? palette.primary : palette.secondary;
+      ctx.strokeStyle = rz % 2 === 0 ? dynPrimary : dynSecondary;
       ctx.stroke();
     }
   }
@@ -472,33 +530,38 @@ export class VisualizerEngine {
     cw: number,
     fy: number,
     isLandscape: boolean,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, activeEnergy, secNow: t, camera } = params;
-    const core = this.project3D(0, 0, 0, cw, fy, isLandscape, camera);
+    const { activeEnergy, beatFlux, stereoBalance, secNow: t, camera } = params;
+    const core = this.project3D(
+      0,
+      0,
+      0,
+      cw,
+      fy,
+      isLandscape,
+      camera,
+      stereoBalance
+    );
     if (core) {
-      const cg = ctx.createRadialGradient(
-        core.sx,
-        core.sy,
-        2,
-        core.sx,
-        core.sy,
-        38 + activeEnergy * 22
-      );
+      const flareR = 38 + activeEnergy * 20 + beatFlux * 24;
+      const cg = ctx.createRadialGradient(core.sx, core.sy, 2, core.sx, core.sy, flareR);
       cg.addColorStop(0, '#ffffff');
-      cg.addColorStop(0.4, palette.primary + '88');
+      cg.addColorStop(0.4, dynPrimary + '88');
       cg.addColorStop(1, 'transparent');
       ctx.fillStyle = cg;
       ctx.beginPath();
-      ctx.arc(core.sx, core.sy, 42 + activeEnergy * 22, 0, Math.PI * 2);
+      ctx.arc(core.sx, core.sy, flareR + 4, 0, Math.PI * 2);
       ctx.fill();
     }
 
     const step = this.lowPower ? 2 : 1;
     for (let i = 0; i < this.galaxyPts.length; i += step) {
       const gp = this.galaxyPts[i];
-      const spin = gp.a + t * 0.55 + activeEnergy * 0.25;
-      const pulseR = gp.r * (0.85 + activeEnergy * 0.36);
+      const spin = gp.a + t * 0.55 + activeEnergy * 0.25 + beatFlux * 0.18;
+      const pulseR = gp.r * (0.85 + activeEnergy * 0.34 + beatFlux * 0.14);
       const p = this.project3D(
         Math.cos(spin) * pulseR,
         gp.y * (0.7 + activeEnergy * 0.75) +
@@ -507,16 +570,17 @@ export class VisualizerEngine {
         cw,
         fy,
         isLandscape,
-        camera
+        camera,
+        stereoBalance
       );
       if (p) {
         const rad = Math.max(
           1.1,
-          gp.size * p.scale * (1 + activeEnergy * 0.55)
+          gp.size * p.scale * (1 + activeEnergy * 0.5 + beatFlux * 0.25)
         );
         ctx.beginPath();
         ctx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
-        ctx.fillStyle = i % 3 === 0 ? palette.secondary : palette.primary;
+        ctx.fillStyle = i % 3 === 0 ? dynSecondary : dynPrimary;
         ctx.fill();
       }
     }
@@ -528,20 +592,25 @@ export class VisualizerEngine {
     fy: number,
     isLandscape: boolean,
     t: number,
+    dynPrimary: string,
+    dynSecondary: string,
     params: RenderParams
   ): void {
-    const { palette, activeEnergy, camera } = params;
+    const { activeEnergy, beatFlux, stereoBalance, camera } = params;
     const rings = this.lowPower ? 8 : 11;
     const sides = 8;
-    const flow = (t * 1.8) % 1;
+    const flow = (t * (1.8 + beatFlux * 0.45)) % 1;
     ctx.lineWidth = 1.9;
 
     let prevRingPts: (ProjectedPoint | null)[] | null = null;
     for (let r = 0; r < rings; r++) {
       const depthNorm = (r - flow) / rings;
       const z = -150 + depthNorm * 390;
-      const radius = 78 + Math.sin(r * 0.8 + t * 4) * 22 * activeEnergy;
-      const twist = r * 0.12 + t * 0.5;
+      const radius =
+        78 +
+        beatFlux * 12 +
+        Math.sin(r * 0.8 + t * 4) * 22 * activeEnergy;
+      const twist = r * 0.12 + t * 0.5 + stereoBalance * 0.35;
       const currRingPts: (ProjectedPoint | null)[] = [];
 
       ctx.beginPath();
@@ -555,7 +624,8 @@ export class VisualizerEngine {
           cw,
           fy,
           isLandscape,
-          camera
+          camera,
+          stereoBalance * 0.5
         );
         currRingPts.push(p);
         if (p) {
@@ -567,11 +637,11 @@ export class VisualizerEngine {
           }
         }
       }
-      ctx.strokeStyle = r % 2 === 0 ? palette.primary : palette.secondary;
+      ctx.strokeStyle = r % 2 === 0 ? dynPrimary : dynSecondary;
       ctx.stroke();
 
       if (prevRingPts) {
-        ctx.strokeStyle = palette.primary + '35';
+        ctx.strokeStyle = dynPrimary + '35';
         ctx.lineWidth = 1;
         for (let k = 0; k < sides; k += 2) {
           const p1 = prevRingPts[k];

@@ -1,5 +1,5 @@
-import { DEFAULT_BACKEND_URL, DEFAULT_TRACKS, PALETTES } from '../constants';
-import type { Palette, StyleId, TrackItem } from '../types';
+import { DEFAULT_BACKEND_URL, DEFAULT_DSP_CONFIG, DEFAULT_TRACKS, PALETTES } from '../constants';
+import type { DspConfig, Palette, StyleId, TrackItem } from '../types';
 
 const STORAGE_TRACKS_KEY = 'vm_tracks_v1';
 const STORAGE_PREFS_KEY = 'vm_prefs_v1';
@@ -15,6 +15,7 @@ export interface UserPrefs {
   vocalEqGain: number;
   repeat: boolean;
   lyricsOn: boolean;
+  dsp: DspConfig;
 }
 
 export function loadStoredTracks(): TrackItem[] {
@@ -81,4 +82,8 @@ export function saveBackendUrl(url: string): string {
 
 export function getDefaultPalette(): Palette {
   return { ...PALETTES[0] };
+}
+
+export function getDefaultDspConfig(): DspConfig {
+  return { ...DEFAULT_DSP_CONFIG };
 }

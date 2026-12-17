@@ -1,4 +1,4 @@
-import type { Palette, StyleMeta, TrackItem } from './types';
+import type { DspConfig, DspProfileId, Palette, StyleMeta, TrackItem } from './types';
 
 export const DEFAULT_BACKEND_URL =
   import.meta.env.VITE_BACKEND_URL ||
@@ -21,6 +21,41 @@ export const PALETTES: Palette[] = [
   { name: 'Sakura', primary: '#f472b6', secondary: '#818cf8', bg: '#0b0614' },
   { name: 'Gold', primary: '#facc15', secondary: '#fb7185', bg: '#100b05' },
 ];
+
+export const DSP_PRESETS: Record<Exclude<DspProfileId, 'custom'>, DspConfig> = {
+  balanced: {
+    profile: 'balanced',
+    scale: 'log',
+    attackMs: 12,
+    releaseMs: 210,
+    bassTilt: 0.35,
+    fluxWeight: 1.0,
+    peakDecay: 0.94,
+    spectrumCompress: 0.72,
+  },
+  punchy: {
+    profile: 'punchy',
+    scale: 'mel',
+    attackMs: 6,
+    releaseMs: 130,
+    bassTilt: 0.25,
+    fluxWeight: 1.55,
+    peakDecay: 0.91,
+    spectrumCompress: 0.82,
+  },
+  smooth: {
+    profile: 'smooth',
+    scale: 'log',
+    attackMs: 26,
+    releaseMs: 340,
+    bassTilt: 0.42,
+    fluxWeight: 0.55,
+    peakDecay: 0.965,
+    spectrumCompress: 0.65,
+  },
+};
+
+export const DEFAULT_DSP_CONFIG: DspConfig = { ...DSP_PRESETS.balanced };
 
 export const DEFAULT_TRACKS: TrackItem[] = [
   {

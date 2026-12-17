@@ -1,4 +1,5 @@
-import type { ReactMode, TrackItem, VocalCurveData } from '../types';
+import { DEFAULT_DSP_CONFIG } from '../constants';
+import type { DspConfig, ReactMode, TrackItem, VocalCurveData } from '../types';
 import { YouTubeIframeBridge } from './youtubeIframePlayer';
 
 const MELODY_SCALE = [1.0, 1.125, 1.25, 1.5, 1.667, 1.5, 1.25, 1.125];
@@ -7,7 +8,18 @@ export interface AudioFrameOutput {
   beatEnergy: number;
   vocalEnergy: number;
   activeEnergy: number;
+  beatFlux: number;       // 0..1.5 Spectral Flux Onset punch
+  centroid: number;       // 0..1 Spectral Centroid (warm -> bright)
+  stereoBalance: number;  // -1 (left) .. +1 (right)
   freqBins: Float32Array;
+}
+
+function hzToMel(hz: number): number {
+  return 2595 * Math.log10(1 + hz / 700);
+}
+
+function melToHz(mel: number): number {
+  return 700 * (Math.pow(10, mel / 2595) - 1);
 }
 
 export class MusicAudioEngine {
@@ -15,26 +27,51 @@ export class MusicAudioEngine {
   private bassFilter: BiquadFilterNode | null = null;
   private vocalFilter: BiquadFilterNode | null = null;
   private masterGain: GainNode | null = null;
-  private analyser: AnalyserNode | null = null;
+  private dspBus: GainNode | null = null;
+
+  // Dual-Analyser + Stereo Split (Left/Right) ala vizz.fm
+  private displayAnalyser: AnalyserNode | null = null;
+  private onsetAnalyser: AnalyserNode | null = null;
+  private leftAnalyser: AnalyserNode | null = null;
+  private rightAnalyser: AnalyserNode | null = null;
+
+  private displayFft: Uint8Array<ArrayBuffer> | null = null;
+  private onsetFft: Uint8Array<ArrayBuffer> | null = null;
+  private prevOnsetFft: Uint8Array<ArrayBuffer> | null = null;
+  private leftFft: Uint8Array<ArrayBuffer> | null = null;
+  private rightFft: Uint8Array<ArrayBuffer> | null = null;
+
   private mediaEl: HTMLAudioElement | null = null;
   private mediaSource: MediaElementAudioSourceNode | null = null;
-  private fftData: Uint8Array<ArrayBuffer> | null = null;
+
+  // Desktop Tab Audio Capture (getDisplayMedia)
+  private tabStream: MediaStream | null = null;
+  private tabSource: MediaStreamAudioSourceNode | null = null;
 
   private ytBridge = new YouTubeIframeBridge();
   private fallbackVideoId: string | null = null;
 
-  private mode: 'demo' | 'stream' | 'youtube' = 'demo';
+  private mode: 'demo' | 'stream' | 'youtube' | 'tabCapture' = 'demo';
   private isPlaying = false;
   private speed = 1.0;
   private bassGain = 4;
   private vocalEqGain = 2;
+  private dsp: DspConfig = { ...DEFAULT_DSP_CONFIG };
 
   private nextStepTime = 0;
   private stepIndex = 0;
 
+  // Smoothed DSP envelopes
   private beatEnergy = 0;
   private vocalEnergy = 0;
+  private beatFlux = 0;
+  private centroid = 0.5;
+  private stereoBalance = 0;
+  private agcPeak = 0.55;
+  private effectiveMaxBin = 512;
+
   public readonly freqBins = new Float32Array(48);
+  private readonly peakBins = new Float32Array(48);
 
   private vocalCurve: VocalCurveData | null = null;
 
@@ -42,6 +79,7 @@ export class MusicAudioEngine {
   public onStreamEnded?: () => void;
   public onStreamDuration?: (duration: number) => void;
   public onExternalPlayingChange?: (playing: boolean) => void;
+  public onTabCaptureEnded?: () => void;
 
   constructor() {
     this.ytBridge.onDuration = (dur) => {
@@ -60,6 +98,10 @@ export class MusicAudioEngine {
         this.onExternalPlayingChange?.(playing);
       }
     };
+  }
+
+  public setDspConfig(cfg: DspConfig): void {
+    this.dsp = { ...cfg };
   }
 
   public unlock(): void {
@@ -96,21 +138,138 @@ export class MusicAudioEngine {
       this.masterGain = this.audioCtx.createGain();
       this.masterGain.gain.value = 0.28;
 
-      this.analyser = this.audioCtx.createAnalyser();
-      this.analyser.fftSize = 256;
-      this.analyser.smoothingTimeConstant = 0.78;
-      this.fftData = new Uint8Array(
-        new ArrayBuffer(this.analyser.frequencyBinCount)
+      this.dspBus = this.audioCtx.createGain();
+      this.dspBus.gain.value = 1.0;
+
+      // 1. High-resolution Display Analyser (2048 -> 1024 bins)
+      this.displayAnalyser = this.audioCtx.createAnalyser();
+      this.displayAnalyser.fftSize = 2048;
+      this.displayAnalyser.smoothingTimeConstant = 0.62;
+      this.displayAnalyser.minDecibels = -88;
+      this.displayAnalyser.maxDecibels = -12;
+      this.displayFft = new Uint8Array(
+        new ArrayBuffer(this.displayAnalyser.frequencyBinCount)
       );
 
+      // 2. Fast Onset Analyser (1024 -> 512 bins, low smoothing for crisp Spectral Flux)
+      this.onsetAnalyser = this.audioCtx.createAnalyser();
+      this.onsetAnalyser.fftSize = 1024;
+      this.onsetAnalyser.smoothingTimeConstant = 0.18;
+      this.onsetFft = new Uint8Array(
+        new ArrayBuffer(this.onsetAnalyser.frequencyBinCount)
+      );
+      this.prevOnsetFft = new Uint8Array(
+        new ArrayBuffer(this.onsetAnalyser.frequencyBinCount)
+      );
+
+      // 3. Stereo Split (Left & Right Analysers)
+      const splitter = this.audioCtx.createChannelSplitter(2);
+      this.leftAnalyser = this.audioCtx.createAnalyser();
+      this.leftAnalyser.fftSize = 512;
+      this.leftAnalyser.smoothingTimeConstant = 0.55;
+      this.leftFft = new Uint8Array(
+        new ArrayBuffer(this.leftAnalyser.frequencyBinCount)
+      );
+
+      this.rightAnalyser = this.audioCtx.createAnalyser();
+      this.rightAnalyser.fftSize = 512;
+      this.rightAnalyser.smoothingTimeConstant = 0.55;
+      this.rightFft = new Uint8Array(
+        new ArrayBuffer(this.rightAnalyser.frequencyBinCount)
+      );
+
+      // Wire playback path: filters -> speakers AND filters -> dspBus
       this.bassFilter.connect(this.vocalFilter);
-      this.vocalFilter.connect(this.analyser);
-      this.analyser.connect(this.audioCtx.destination);
+      this.vocalFilter.connect(this.audioCtx.destination);
+      this.vocalFilter.connect(this.dspBus);
       this.masterGain.connect(this.bassFilter);
+
+      // Wire DSP analysis bus (isolated from destination so tab capture never echoes!)
+      this.dspBus.connect(this.displayAnalyser);
+      this.dspBus.connect(this.onsetAnalyser);
+      this.dspBus.connect(splitter);
+      splitter.connect(this.leftAnalyser, 0);
+      splitter.connect(this.rightAnalyser, 1);
     }
 
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  public static supportsTabCapture(): boolean {
+    return (
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)
+    );
+  }
+
+  public async startTabCapture(): Promise<boolean> {
+    if (!MusicAudioEngine.supportsTabCapture()) return false;
+    this.unlock();
+    if (!this.audioCtx || !this.dspBus) return false;
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        } as MediaTrackConstraints,
+        video: { frameRate: 1 },
+      });
+
+      // Keep audio track only; stop video track to save CPU/GPU
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length === 0) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+      stream.getVideoTracks().forEach((t) => t.stop());
+
+      // Stop other playback sources
+      this.stopTabCapture(false);
+      this.ytBridge.stop();
+      if (this.mediaEl) {
+        this.mediaEl.pause();
+      }
+
+      this.tabStream = stream;
+      this.tabSource = this.audioCtx.createMediaStreamSource(stream);
+      // Connect ONLY to dspBus (never to destination to prevent double audio echo)
+      this.tabSource.connect(this.dspBus);
+
+      this.mode = 'tabCapture';
+      this.isPlaying = true;
+      this.vocalCurve = null;
+
+      audioTracks[0].addEventListener('ended', () => {
+        this.stopTabCapture(true);
+      });
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public stopTabCapture(notify = false): void {
+    if (this.tabSource) {
+      try {
+        this.tabSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.tabSource = null;
+    }
+    if (this.tabStream) {
+      this.tabStream.getTracks().forEach((t) => t.stop());
+      this.tabStream = null;
+    }
+    if (this.mode === 'tabCapture') {
+      this.mode = 'demo';
+      this.isPlaying = false;
+      if (notify) this.onTabCaptureEnded?.();
     }
   }
 
@@ -121,7 +280,6 @@ export class MusicAudioEngine {
       el.preload = 'auto';
       el.addEventListener('error', () => {
         if (this.mode === 'stream') {
-          // NEVER silently fall back to fake synth beats for real YouTube links!
           if (this.fallbackVideoId) {
             const vid = this.fallbackVideoId;
             this.fallbackVideoId = null;
@@ -160,6 +318,7 @@ export class MusicAudioEngine {
   }
 
   public loadDemo(): void {
+    this.stopTabCapture(false);
     this.mode = 'demo';
     this.fallbackVideoId = null;
     this.vocalCurve = null;
@@ -172,6 +331,7 @@ export class MusicAudioEngine {
   }
 
   public loadYouTube(videoId: string): void {
+    this.stopTabCapture(false);
     this.mode = 'youtube';
     this.fallbackVideoId = null;
     this.vocalCurve = null;
@@ -186,6 +346,7 @@ export class MusicAudioEngine {
 
   public loadStream(streamUrl: string, fallbackVideoId?: string | null): void {
     this.unlock();
+    this.stopTabCapture(false);
     this.ytBridge.stop();
     this.mode = 'stream';
     this.fallbackVideoId = fallbackVideoId ?? null;
@@ -196,9 +357,7 @@ export class MusicAudioEngine {
     el.playbackRate = this.speed;
     el.load();
     if (this.isPlaying) {
-      el.play().catch(() => {
-        // If blocked or fails, error event handles YouTube fallback
-      });
+      el.play().catch(() => {});
     }
   }
 
@@ -206,7 +365,7 @@ export class MusicAudioEngine {
     this.vocalCurve = data;
   }
 
-  public getMode(): 'demo' | 'stream' | 'youtube' {
+  public getMode(): 'demo' | 'stream' | 'youtube' | 'tabCapture' {
     return this.mode;
   }
 
@@ -236,7 +395,7 @@ export class MusicAudioEngine {
       try {
         this.mediaEl.currentTime = Math.max(0, sec);
       } catch {
-        // ignore if metadata not yet loaded
+        // ignore
       }
     } else if (this.mode === 'youtube') {
       this.ytBridge.seekTo(sec);
@@ -355,7 +514,6 @@ export class MusicAudioEngine {
   }
 
   private scheduleDemoSteps(track: TrackItem, currentTime: number): void {
-    // STRICT GUARD: Never emit synthetic beats unless explicitly in demo track mode
     if (!this.isPlaying || !this.audioCtx || this.mode !== 'demo') return;
     const stepDur = 60 / (track.bpm * this.speed) / 2;
     while (this.nextStepTime < this.audioCtx.currentTime + 0.12) {
@@ -378,8 +536,21 @@ export class MusicAudioEngine {
     }
   }
 
+  private envelopeStep(
+    current: number,
+    target: number,
+    dt: number,
+    attackMs: number,
+    releaseMs: number
+  ): number {
+    const tau = Math.max(0.003, (target > current ? attackMs : releaseMs) / 1000);
+    const alpha = 1 - Math.exp(-dt / tau);
+    return current + (target - current) * alpha;
+  }
+
   public sampleFrame(
     secNow: number,
+    dt: number,
     currentTime: number,
     track: TrackItem,
     reactMode: ReactMode,
@@ -391,19 +562,125 @@ export class MusicAudioEngine {
     }
 
     const useVocal = reactMode === 'vocal' && vocalReady;
-
-    if (
-      this.mode === 'stream' &&
+    const hasRealAnalyser =
+      (this.mode === 'stream' || this.mode === 'tabCapture') &&
       this.isPlaying &&
-      this.analyser &&
-      this.fftData
-    ) {
-      this.analyser.getByteFrequencyData(this.fftData);
+      this.displayAnalyser &&
+      this.onsetAnalyser &&
+      this.displayFft &&
+      this.onsetFft &&
+      this.prevOnsetFft;
 
+    if (hasRealAnalyser) {
+      const disp = this.displayFft!;
+      const onset = this.onsetFft!;
+      const prevOnset = this.prevOnsetFft!;
+
+      this.displayAnalyser!.getByteFrequencyData(disp);
+      this.onsetAnalyser!.getByteFrequencyData(onset);
+
+      const sampleRate = this.audioCtx?.sampleRate || 48000;
+      const nyquist = sampleRate * 0.5;
+      const totalBins = disp.length; // 1024
+
+      // 1. Adaptive Spectrum Cap (effectiveRange ala vizz.fm)
+      let activeMax = Math.floor(totalBins * 0.32);
+      for (let i = totalBins - 1; i >= activeMax; i--) {
+        if (disp[i] > 8) {
+          activeMax = i + 1;
+          break;
+        }
+      }
+      const targetMaxBin = Math.floor(
+        totalBins * (1 - this.dsp.spectrumCompress) +
+          activeMax * this.dsp.spectrumCompress
+      );
+      this.effectiveMaxBin += (Math.max(96, targetMaxBin) - this.effectiveMaxBin) * 0.08;
+      const maxFreqHz = (this.effectiveMaxBin / totalBins) * nyquist;
+      const minFreqHz = 28;
+
+      // 2. Spectral Flux Onset Detection (positive-only frame delta on bass/kick band)
+      const fluxEnd = Math.min(onset.length, Math.floor(onset.length * 0.28));
+      let posFluxSum = 0;
+      for (let i = 1; i < fluxEnd; i++) {
+        const diff = onset[i] - prevOnset[i];
+        if (diff > 0) posFluxSum += diff;
+      }
+      prevOnset.set(onset);
+      const rawFlux = Math.min(
+        1.5,
+        (posFluxSum / Math.max(1, fluxEnd) / 255) * 11.5 * this.dsp.fluxWeight
+      );
+      this.beatFlux = this.envelopeStep(
+        this.beatFlux,
+        rawFlux,
+        dt,
+        Math.max(4, this.dsp.attackMs * 0.6),
+        Math.max(55, this.dsp.releaseMs * 0.75)
+      );
+
+      // 3. Spectral Centroid (brightness 0..1)
+      let weightedSum = 0;
+      let magSum = 0;
+      const centroidCap = Math.min(totalBins, Math.floor(this.effectiveMaxBin));
+      for (let i = 1; i < centroidCap; i++) {
+        const v = disp[i];
+        weightedSum += i * v;
+        magSum += v;
+      }
+      const rawCentroid =
+        magSum > 12 ? Math.min(1, weightedSum / magSum / Math.max(1, centroidCap)) : 0.35;
+      this.centroid += (rawCentroid - this.centroid) * 0.14;
+
+      // 4. Stereo Split Left/Right Balance (-1..+1) & Center Vocal Ratio
+      let rawStereo = 0;
+      let centerVocalEstimate = 0;
+      if (this.leftAnalyser && this.rightAnalyser && this.leftFft && this.rightFft) {
+        this.leftAnalyser.getByteFrequencyData(this.leftFft);
+        this.rightAnalyser.getByteFrequencyData(this.rightFft);
+        let lSum = 0;
+        let rSum = 0;
+        let midVocalSum = 0;
+        let sideVocalSum = 0;
+        const n = this.leftFft.length;
+        for (let i = 2; i < n; i++) {
+          const lv = this.leftFft[i];
+          const rv = this.rightFft[i];
+          lSum += lv;
+          rSum += rv;
+          // Vocal formant range (~300Hz - 3400Hz)
+          const hz = (i / n) * nyquist;
+          if (hz >= 300 && hz <= 3400) {
+            midVocalSum += (lv + rv) * 0.5;
+            sideVocalSum += Math.abs(lv - rv);
+          }
+        }
+        const tot = lSum + rSum;
+        if (tot > 16) {
+          rawStereo = Math.max(-1, Math.min(1, ((rSum - lSum) / tot) * 3.2));
+        }
+        const vocalBandNorm = midVocalSum / (Math.max(1, n * 0.16) * 255);
+        const centerFactor =
+          midVocalSum > 10 ? Math.max(0, 1 - (sideVocalSum / midVocalSum) * 1.35) : 0;
+        centerVocalEstimate = Math.min(1, vocalBandNorm * (0.45 + 0.9 * centerFactor));
+      }
+      this.stereoBalance += (rawStereo - this.stereoBalance) * 0.18;
+
+      // 5. Base Beat Energy + Auto-Gain Control (AGC)
       let bassSum = 0;
-      for (let i = 0; i < 10; i++) bassSum += this.fftData[i];
-      const rawBeat = Math.min(1.0, bassSum / (10 * 210));
+      const bassBins = Math.max(4, Math.floor((220 / nyquist) * totalBins));
+      for (let i = 1; i <= bassBins && i < totalBins; i++) bassSum += disp[i];
+      const rawBass = bassSum / (bassBins * 255);
+      const combinedBeat = Math.min(1.25, rawBass * 0.72 + this.beatFlux * 0.55);
 
+      // Adaptive AGC peak follower so quiet acoustic & loud EDM both look great
+      this.agcPeak = Math.max(
+        0.28,
+        Math.max(combinedBeat, this.agcPeak * Math.exp(-dt / 4.5))
+      );
+      const agcScale = Math.min(1.65, 0.78 / this.agcPeak);
+
+      // 6. Vocal Energy (Neural AI / STFT curve > Center-Channel fallback)
       let rawVocal = 0;
       if (this.vocalCurve && this.vocalCurve.curve.length > 0) {
         const idx = Math.min(
@@ -411,21 +688,18 @@ export class MusicAudioEngine {
           Math.max(0, Math.floor(currentTime * this.vocalCurve.fps))
         );
         rawVocal = this.vocalCurve.curve[idx];
-        // Cross-check with synced lyrics when available: suppress instrumental gaps
         if (
           track.hasLyrics &&
           track.lyrics.length > 0 &&
           !this.isVocalSection(track, currentTime, false)
         ) {
-          rawVocal *= 0.15;
+          rawVocal *= 0.12;
         }
-        // Hard gate so instrumental sections stay completely still
-        if (rawVocal < 0.08) rawVocal = 0;
+        if (rawVocal < 0.07) rawVocal = 0;
       } else {
-        let midSum = 0;
-        for (let i = 10; i < 36; i++) midSum += this.fftData[i];
-        rawVocal = Math.min(1.0, midSum / (26 * 220));
+        rawVocal = centerVocalEstimate > 0.14 ? centerVocalEstimate : 0;
         if (
+          this.mode === 'stream' &&
           track.hasLyrics &&
           track.lyrics.length > 0 &&
           !this.isVocalSection(track, currentTime, false)
@@ -434,45 +708,104 @@ export class MusicAudioEngine {
         }
       }
 
-      this.beatEnergy += (rawBeat - this.beatEnergy) * 0.28;
-      this.vocalEnergy += (rawVocal - this.vocalEnergy) * (rawVocal === 0 ? 0.45 : 0.28);
+      this.beatEnergy = this.envelopeStep(
+        this.beatEnergy,
+        Math.min(1.25, combinedBeat * agcScale),
+        dt,
+        this.dsp.attackMs,
+        this.dsp.releaseMs
+      );
+      this.vocalEnergy = this.envelopeStep(
+        this.vocalEnergy,
+        rawVocal,
+        dt,
+        Math.max(8, this.dsp.attackMs),
+        rawVocal === 0 ? 75 : this.dsp.releaseMs
+      );
       if (this.vocalEnergy < 0.015) this.vocalEnergy = 0;
 
       const activeEnergy =
         (useVocal ? this.vocalEnergy : this.beatEnergy) * sensitivity;
 
+      // 7. Map 1024 FFT bins -> 48 visual bands using Log / Mel / Linear + Bass Tilt + Peak Hold/Decay
+      const logMin = Math.log(minFreqHz);
+      const logMax = Math.log(Math.max(minFreqHz + 50, maxFreqHz));
+      const melMin = hzToMel(minFreqHz);
+      const melMax = hzToMel(Math.max(minFreqHz + 50, maxFreqHz));
+
       for (let i = 0; i < 48; i++) {
-        const binIdx = Math.min(this.fftData.length - 1, Math.floor(i * 1.45));
-        const normFft = this.fftData[binIdx] / 255;
+        const t0 = i / 48;
+        const t1 = (i + 1) / 48;
+
+        let f0: number;
+        let f1: number;
+        if (this.dsp.scale === 'log') {
+          f0 = Math.exp(logMin + (logMax - logMin) * t0);
+          f1 = Math.exp(logMin + (logMax - logMin) * t1);
+        } else if (this.dsp.scale === 'mel') {
+          f0 = melToHz(melMin + (melMax - melMin) * t0);
+          f1 = melToHz(melMin + (melMax - melMin) * t1);
+        } else {
+          f0 = minFreqHz + (maxFreqHz - minFreqHz) * t0;
+          f1 = minFreqHz + (maxFreqHz - minFreqHz) * t1;
+        }
+
+        const b0 = Math.max(1, Math.min(totalBins - 1, Math.floor((f0 / nyquist) * totalBins)));
+        const b1 = Math.max(b0, Math.min(totalBins - 1, Math.ceil((f1 / nyquist) * totalBins)));
+
+        let peakMag = 0;
+        for (let b = b0; b <= b1; b++) {
+          if (disp[b] > peakMag) peakMag = disp[b];
+        }
+        let val = peakMag / 255;
+
+        // Bass Attenuation Tilt (vizz.fm technique so sub-bass doesn't drown mids/highs)
+        const tilt = 1 - this.dsp.bassTilt * (1 - t0);
+        val = Math.min(1.3, val * tilt * agcScale);
+
         let target: number;
         if (useVocal) {
           if (this.vocalEnergy <= 0.02) {
             target = 0;
           } else {
-            const norm = i / 48;
-            const bell = Math.exp(-Math.pow((norm - 0.45) * 3.1, 2));
+            const bell = Math.exp(-Math.pow((t0 - 0.48) * 2.8, 2));
             target =
-              (this.vocalEnergy * 0.85 * bell +
-                normFft * this.vocalEnergy * 0.55) *
+              (this.vocalEnergy * 0.75 * bell + val * this.vocalEnergy * 0.65) *
               sensitivity;
           }
         } else {
-          target = normFft * sensitivity * 1.05;
+          target = (val * 0.92 + this.beatFlux * 0.14 * (1 - t0 * 0.6)) * sensitivity;
         }
-        this.freqBins[i] +=
-          (Math.min(1.3, target) - this.freqBins[i]) * (target === 0 ? 0.45 : 0.32);
+
+        // Peak Hold + Exponential Decay blended with Asymmetric Attack/Release
+        const clipped = Math.min(1.35, target);
+        if (clipped >= this.peakBins[i]) {
+          this.peakBins[i] = clipped;
+        } else {
+          this.peakBins[i] *= Math.pow(this.dsp.peakDecay, dt * 60);
+        }
+        const shaped = target === 0 ? 0 : Math.max(clipped, this.peakBins[i] * 0.85);
+        this.freqBins[i] = this.envelopeStep(
+          this.freqBins[i],
+          shaped,
+          dt,
+          this.dsp.attackMs,
+          target === 0 ? 70 : this.dsp.releaseMs
+        );
       }
 
       return {
         beatEnergy: this.beatEnergy,
         vocalEnergy: this.vocalEnergy,
         activeEnergy,
+        beatFlux: this.beatFlux,
+        centroid: this.centroid,
+        stereoBalance: this.stereoBalance,
         freqBins: this.freqBins,
       };
     }
 
-    // YouTube IFrame mode (real YouTube audio plays from iframe; drive visuals smoothly)
-    // or Demo / Paused idle animation
+    // Fallback / Demo / YouTube IFrame / Paused Idle
     const isDemoMode = this.mode === 'demo';
     const beatPeriod = 60 / (track.bpm || 120);
     const beatPhase = (currentTime % beatPeriod) / beatPeriod;
@@ -481,6 +814,10 @@ export class MusicAudioEngine {
         0.14 +
         0.08 * Math.sin(currentTime * 3.7)
       : 0.08 + 0.03 * Math.sin(secNow * 2);
+
+    const rawFlux = this.isPlaying
+      ? Math.pow(Math.max(0, 1 - beatPhase * 5.0), 2.5) * 0.95 * this.dsp.fluxWeight
+      : 0;
 
     let rawVocal = 0.05 + 0.02 * Math.sin(secNow * 2.4);
     if (this.isPlaying) {
@@ -506,9 +843,31 @@ export class MusicAudioEngine {
       }
     }
 
-    this.beatEnergy += (rawBeat - this.beatEnergy) * 0.26;
-    this.vocalEnergy += (rawVocal - this.vocalEnergy) * (rawVocal === 0 ? 0.45 : 0.22);
+    this.beatEnergy = this.envelopeStep(
+      this.beatEnergy,
+      rawBeat,
+      dt,
+      this.dsp.attackMs,
+      this.dsp.releaseMs
+    );
+    this.beatFlux = this.envelopeStep(
+      this.beatFlux,
+      rawFlux,
+      dt,
+      Math.max(5, this.dsp.attackMs * 0.6),
+      Math.max(60, this.dsp.releaseMs * 0.7)
+    );
+    this.vocalEnergy = this.envelopeStep(
+      this.vocalEnergy,
+      rawVocal,
+      dt,
+      this.dsp.attackMs,
+      rawVocal === 0 ? 75 : this.dsp.releaseMs
+    );
     if (this.vocalEnergy < 0.015) this.vocalEnergy = 0;
+
+    this.centroid = 0.45 + 0.25 * Math.sin(secNow * 0.7 + this.beatEnergy);
+    this.stereoBalance = this.isPlaying ? Math.sin(currentTime * 1.1) * 0.35 : 0;
 
     const activeEnergy =
       (useVocal ? this.vocalEnergy : this.beatEnergy) * sensitivity;
@@ -521,7 +880,7 @@ export class MusicAudioEngine {
           if (this.vocalEnergy <= 0.02) {
             target = 0;
           } else {
-            const bell = Math.exp(-Math.pow((norm - 0.45) * 3.3, 2));
+            const bell = Math.exp(-Math.pow((norm - 0.48) * 3.1, 2));
             const ripple = 0.65 + 0.35 * Math.sin(currentTime * 9 + i * 0.45);
             target = this.vocalEnergy * bell * ripple * sensitivity;
           }
@@ -535,18 +894,28 @@ export class MusicAudioEngine {
             sensitivity;
         }
       }
-      this.freqBins[i] += (Math.min(1.3, target) - this.freqBins[i]) * 0.28;
+      this.freqBins[i] = this.envelopeStep(
+        this.freqBins[i],
+        Math.min(1.3, target),
+        dt,
+        this.dsp.attackMs,
+        target === 0 ? 70 : this.dsp.releaseMs
+      );
     }
 
     return {
       beatEnergy: this.beatEnergy,
       vocalEnergy: this.vocalEnergy,
       activeEnergy,
+      beatFlux: this.beatFlux,
+      centroid: this.centroid,
+      stereoBalance: this.stereoBalance,
       freqBins: this.freqBins,
     };
   }
 
   public dispose(): void {
+    this.stopTabCapture(false);
     this.ytBridge.dispose();
     if (this.mediaEl) {
       this.mediaEl.pause();

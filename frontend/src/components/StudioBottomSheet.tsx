@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
-import { PALETTES, SPEED_OPTIONS, STYLES_CATALOG } from '../constants';
+import { DSP_PRESETS, PALETTES, SPEED_OPTIONS, STYLES_CATALOG } from '../constants';
 import type {
+  DspConfig,
+  DspProfileId,
+  FreqScaleMode,
   LibFilter,
   Palette,
   SheetTab,
@@ -15,6 +18,7 @@ interface StudioBottomSheetProps {
   styleId: StyleId;
   palette: Palette;
   sensitivity: number;
+  dspConfig: DspConfig;
   speed: number;
   bassGain: number;
   vocalEqGain: number;
@@ -22,12 +26,16 @@ interface StudioBottomSheetProps {
   currentTrackIdx: number;
   libFilter: LibFilter;
   backendUrl: string;
+  canTabCapture: boolean;
+  isTabCapturing: boolean;
   onClose: () => void;
   onSwitchTab: (tab: SheetTab) => void;
   onSelectStyle: (id: StyleId) => void;
   onSelectPalette: (idx: number) => void;
   onCustomColor: (which: 'obj' | 'bg', hex: string) => void;
   onSensitivityChange: (val: number) => void;
+  onDspPresetSelect: (preset: Exclude<DspProfileId, 'custom'>) => void;
+  onDspManualChange: (patch: Partial<DspConfig>) => void;
   onSpeedChange: (spd: number) => void;
   onBassChange: (db: number) => void;
   onVocalEqChange: (db: number) => void;
@@ -36,6 +44,7 @@ interface StudioBottomSheetProps {
   onSelectTrack: (idx: number) => void;
   onToggleTrackFav: (idx: number) => void;
   onSaveBackendUrl: (url: string) => void;
+  onToggleTabCapture: () => void;
 }
 
 export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
@@ -44,6 +53,7 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
   styleId,
   palette,
   sensitivity,
+  dspConfig,
   speed,
   bassGain,
   vocalEqGain,
@@ -51,12 +61,16 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
   currentTrackIdx,
   libFilter,
   backendUrl,
+  canTabCapture,
+  isTabCapturing,
   onClose,
   onSwitchTab,
   onSelectStyle,
   onSelectPalette,
   onCustomColor,
   onSensitivityChange,
+  onDspPresetSelect,
+  onDspManualChange,
   onSpeedChange,
   onBassChange,
   onVocalEqChange,
@@ -65,6 +79,7 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
   onSelectTrack,
   onToggleTrackFav,
   onSaveBackendUrl,
+  onToggleTabCapture,
 }) => {
   const [backendDraft, setBackendDraft] = useState(backendUrl);
   const [backendSaved, setBackendSaved] = useState(false);
@@ -77,6 +92,18 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
     { id: 'styles', label: 'Visual & Warna' },
     { id: 'audio', label: 'Audio & EQ' },
     { id: 'library', label: 'Koleksi' },
+  ];
+
+  const dspProfiles: { id: Exclude<DspProfileId, 'custom'>; label: string }[] = [
+    { id: 'balanced', label: 'Balanced' },
+    { id: 'punchy', label: 'Punchy Beat' },
+    { id: 'smooth', label: 'Smooth Chill' },
+  ];
+
+  const scaleModes: { id: FreqScaleMode; label: string }[] = [
+    { id: 'log', label: 'Log' },
+    { id: 'mel', label: 'Mel' },
+    { id: 'linear', label: 'Linear' },
   ];
 
   return (
@@ -133,7 +160,7 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
         </div>
 
         <div className="sheet-scroll p-4 space-y-4 text-white text-xs">
-          {/* TAB 1: VISUAL & WARNA */}
+          {/* TAB 1: VISUAL & WARNA + DSP PROFILES + MANUAL PRO TUNING */}
           <div
             id="tabPanel_styles"
             className={activeTab === 'styles' ? 'space-y-4' : 'hidden'}
@@ -252,9 +279,182 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
                 className="neon-range"
               />
             </div>
+
+            {/* 3 Quick DSP Profiles + Collapsible Pro Manual Tuning ala vizz.fm */}
+            <div className="space-y-2.5 pt-3 border-t border-white/10">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-white/85">
+                  Respon Irama (DSP)
+                </span>
+                <span className="font-mono text-white/50">
+                  {dspConfig.profile === 'custom'
+                    ? 'Manual Pro'
+                    : DSP_PRESETS[dspConfig.profile].scale.toUpperCase()}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {dspProfiles.map((pr) => {
+                  const active = dspConfig.profile === pr.id;
+                  return (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      onClick={() => onDspPresetSelect(pr.id)}
+                      className={
+                        active
+                          ? 'py-2 rounded-xl bg-white text-slate-950 font-bold transition'
+                          : 'py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white/85 font-medium transition'
+                      }
+                    >
+                      {pr.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <details className="pt-1">
+                <summary className="cursor-pointer text-white/60 hover:text-white/90 font-medium select-none">
+                  Tuning DSP Manual (Pro)
+                </summary>
+                <div className="mt-3 space-y-3 p-3 rounded-2xl bg-white/5 border border-white/10">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-white/80">Skala Frekuensi</span>
+                    <div className="flex items-center p-0.5 rounded-xl bg-white/10">
+                      {scaleModes.map((sc) => (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() =>
+                            onDspManualChange({ profile: 'custom', scale: sc.id })
+                          }
+                          className={
+                            dspConfig.scale === sc.id
+                              ? 'px-2.5 py-1 rounded-lg bg-white text-slate-950 font-bold'
+                              : 'px-2.5 py-1 rounded-lg text-white/70 hover:text-white'
+                          }
+                        >
+                          {sc.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-white/75">Attack (Kecepatan Naik)</span>
+                      <span className="font-mono">{dspConfig.attackMs} ms</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={5}
+                      max={60}
+                      step={1}
+                      value={dspConfig.attackMs}
+                      onChange={(e) =>
+                        onDspManualChange({
+                          profile: 'custom',
+                          attackMs: parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="neon-range"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-white/75">Release (Kelenturan Turun)</span>
+                      <span className="font-mono">{dspConfig.releaseMs} ms</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={60}
+                      max={450}
+                      step={10}
+                      value={dspConfig.releaseMs}
+                      onChange={(e) =>
+                        onDspManualChange({
+                          profile: 'custom',
+                          releaseMs: parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="neon-range"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-white/75">Bass Attenuation Tilt</span>
+                      <span className="font-mono">
+                        {Math.round(dspConfig.bassTilt * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.75}
+                      step={0.05}
+                      value={dspConfig.bassTilt}
+                      onChange={(e) =>
+                        onDspManualChange({
+                          profile: 'custom',
+                          bassTilt: parseFloat(e.target.value),
+                        })
+                      }
+                      className="neon-range"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-white/75">Spectral Flux (Hentakan Beat)</span>
+                      <span className="font-mono">
+                        {dspConfig.fluxWeight.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.0}
+                      step={0.05}
+                      value={dspConfig.fluxWeight}
+                      onChange={(e) =>
+                        onDspManualChange({
+                          profile: 'custom',
+                          fluxWeight: parseFloat(e.target.value),
+                        })
+                      }
+                      className="neon-range"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-white/75">Adaptive Spectrum Cap</span>
+                      <span className="font-mono">
+                        {Math.round(dspConfig.spectrumCompress * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      value={dspConfig.spectrumCompress}
+                      onChange={(e) =>
+                        onDspManualChange({
+                          profile: 'custom',
+                          spectrumCompress: parseFloat(e.target.value),
+                        })
+                      }
+                      className="neon-range"
+                    />
+                  </div>
+                </div>
+              </details>
+            </div>
           </div>
 
-          {/* TAB 2: AUDIO & EQ */}
+          {/* TAB 2: AUDIO & EQ + DESKTOP TAB CAPTURE + BACKEND URL */}
           <div
             id="tabPanel_audio"
             className={activeTab === 'audio' ? 'space-y-4' : 'hidden'}
@@ -326,6 +526,38 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
               </div>
             </div>
 
+            {/* Desktop Tab Audio Capture (0-delay DSP ala vizz.fm without backend!) */}
+            {canTabCapture && (
+              <div className="pt-3 border-t border-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-white/85">
+                      Sadap Audio Tab / PC
+                    </p>
+                    <p className="text-white/50 text-[11px]">
+                      Visualisasi Full DSP real-time dari Spotify, YouTube, atau tab lain tanpa server
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleTabCapture}
+                    className={
+                      isTabCapturing
+                        ? 'px-3 py-2 rounded-xl text-xs font-bold bg-rose-500 text-white whitespace-nowrap transition'
+                        : 'px-3 py-2 rounded-xl text-xs font-bold text-slate-950 whitespace-nowrap transition'
+                    }
+                    style={
+                      !isTabCapturing
+                        ? { background: palette.primary }
+                        : undefined
+                    }
+                  >
+                    {isTabCapturing ? 'Hentikan' : 'Mulai Sadap'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Collapsible Server Backend URL setting */}
             <details className="pt-3 border-t border-white/10">
               <summary className="cursor-pointer text-white/60 hover:text-white/85 font-medium select-none">
@@ -339,7 +571,7 @@ export const StudioBottomSheet: React.FC<StudioBottomSheetProps> = ({
                     setBackendDraft(e.target.value);
                     setBackendSaved(false);
                   }}
-                  placeholder="https://...hf.space"
+                  placeholder="https://...onrender.com"
                   className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-white text-xs focus:outline-none focus:border-white/40"
                 />
                 <button

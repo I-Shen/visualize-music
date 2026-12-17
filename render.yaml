@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: visualize-music-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "7860"
+      - key: ENABLE_NEURAL_VOCAL
+        value: "1"
+      - key: YOUTUBE_COOKIES
+        sync: false

@@ -4,7 +4,7 @@ import { LyricsOverlay } from './components/LyricsOverlay';
 import { PlayerDock } from './components/PlayerDock';
 import { StudioBottomSheet } from './components/StudioBottomSheet';
 import { TopPasteBar } from './components/TopPasteBar';
-import { PALETTES, STYLES_CATALOG } from './constants';
+import { DSP_PRESETS, PALETTES, STYLES_CATALOG } from './constants';
 import {
   buildStreamUrl,
   checkBackendHealth,
@@ -22,6 +22,7 @@ import {
   extractPaletteFromThumbnail,
 } from './storage/autoColor';
 import {
+  getDefaultDspConfig,
   getDefaultPalette,
   loadBackendUrl,
   loadStoredPrefs,
@@ -31,6 +32,8 @@ import {
   saveStoredTracks,
 } from './storage/libraryStore';
 import type {
+  DspConfig,
+  DspProfileId,
   LibFilter,
   Palette,
   ReactMode,
@@ -68,6 +71,11 @@ export default function App() {
   );
 
   const [sensitivity, setSensitivity] = useState(savedPrefs.sensitivity ?? 1.3);
+  const [dspConfig, setDspConfig] = useState<DspConfig>(
+    savedPrefs.dsp ?? getDefaultDspConfig()
+  );
+  const [isTabCapturing, setIsTabCapturing] = useState(false);
+  const canTabCapture = useMemo(() => MusicAudioEngine.supportsTabCapture(), []);
   const [speed, setSpeed] = useState(savedPrefs.speed ?? 1.0);
   const [bassGain, setBassGain] = useState(savedPrefs.bassGain ?? 4);
   const [vocalEqGain, setVocalEqGain] = useState(savedPrefs.vocalEqGain ?? 2);
@@ -174,6 +182,10 @@ export default function App() {
     currentTrackIdxRef.current = currentTrackIdx;
   }, [currentTrackIdx]);
 
+  useEffect(() => {
+    audioRef.current?.setDspConfig(dspConfig);
+  }, [dspConfig]);
+
   // Persist user prefs
   useEffect(() => {
     saveStoredPrefs({
@@ -186,6 +198,7 @@ export default function App() {
       vocalEqGain,
       repeat,
       lyricsOn,
+      dsp: dspConfig,
     });
   }, [
     styleId,
@@ -197,6 +210,7 @@ export default function App() {
     vocalEqGain,
     repeat,
     lyricsOn,
+    dspConfig,
   ]);
 
   // Initialize Audio & Visualizer Engines once
@@ -338,6 +352,14 @@ export default function App() {
       setIsPlaying(playing);
       updateWakeLock(playing);
     };
+
+    engine.onTabCaptureEnded = () => {
+      setIsTabCapturing(false);
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      updateWakeLock(false);
+      resetTopBarAutoHide();
+    };
   }, [bassGain, vocalEqGain, speed, resetTopBarAutoHide, updateWakeLock]);
 
   // Cleanup audio engine on unmount
@@ -395,6 +417,8 @@ export default function App() {
           if (st !== null && Number.isFinite(st)) {
             currentTimeRef.current = st;
           }
+        } else if (engMode === 'tabCapture') {
+          currentTimeRef.current += dt;
         } else {
           currentTimeRef.current += dt * speedRef.current;
           if (currentTimeRef.current >= tr.duration) {
@@ -420,6 +444,7 @@ export default function App() {
       if (tr) {
         const frame = engine.sampleFrame(
           secNow,
+          dt,
           currentTimeRef.current,
           tr,
           reactModeRef.current,
@@ -431,6 +456,9 @@ export default function App() {
           styleId: styleIdRef.current,
           palette: paletteRef.current,
           activeEnergy: frame.activeEnergy,
+          beatFlux: frame.beatFlux,
+          centroid: frame.centroid,
+          stereoBalance: frame.stereoBalance,
           freqBins: frame.freqBins,
           isPlaying: isPlayingRef.current,
           currentTime: currentTimeRef.current,
@@ -833,6 +861,36 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleTabCapture = useCallback(async () => {
+    const engine = audioRef.current!;
+    if (isTabCapturing) {
+      engine.stopTabCapture(true);
+      setIsTabCapturing(false);
+      return;
+    }
+    const ok = await engine.startTabCapture();
+    if (ok) {
+      setIsTabCapturing(true);
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+      setVocalReady(true);
+      updateWakeLock(true);
+      setSheetOpen(false);
+      resetTopBarAutoHide();
+    }
+  }, [isTabCapturing, resetTopBarAutoHide, updateWakeLock]);
+
+  const handleDspPresetSelect = useCallback(
+    (preset: Exclude<DspProfileId, 'custom'>) => {
+      setDspConfig({ ...DSP_PRESETS[preset] });
+    },
+    []
+  );
+
+  const handleDspManualChange = useCallback((patch: Partial<DspConfig>) => {
+    setDspConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   // --- CANVAS GESTURES: 24px Edge Dead-Zone + 3D Drag + 2-Finger Pinch-Zoom + 255ms Single/Double Tap ---
   const onCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -1143,6 +1201,7 @@ export default function App() {
         styleId={styleId}
         palette={palette}
         sensitivity={sensitivity}
+        dspConfig={dspConfig}
         speed={speed}
         bassGain={bassGain}
         vocalEqGain={vocalEqGain}
@@ -1150,12 +1209,16 @@ export default function App() {
         currentTrackIdx={currentTrackIdx}
         libFilter={libFilter}
         backendUrl={backendUrl}
+        canTabCapture={canTabCapture}
+        isTabCapturing={isTabCapturing}
         onClose={() => setSheetOpen(false)}
         onSwitchTab={setSheetTab}
         onSelectStyle={setStyleId}
         onSelectPalette={applyPaletteByIdx}
         onCustomColor={handleCustomColor}
         onSensitivityChange={setSensitivity}
+        onDspPresetSelect={handleDspPresetSelect}
+        onDspManualChange={handleDspManualChange}
         onSpeedChange={setSpeed}
         onBassChange={setBassGain}
         onVocalEqChange={setVocalEqGain}
@@ -1164,6 +1227,7 @@ export default function App() {
         onSelectTrack={handleSelectTrack}
         onToggleTrackFav={handleToggleFavByIdx}
         onSaveBackendUrl={(url) => setBackendUrl(saveBackendUrl(url))}
+        onToggleTabCapture={handleToggleTabCapture}
       />
     </div>
   );
