@@ -1,11 +1,6 @@
-name: Sync Backend to Hugging Face Spaces
+name: Sync Backend to Hugging Face Spaces (Manual)
 
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "backend/**"
-      - ".github/workflows/sync-huggingface.yml"
   workflow_dispatch:
 
 jobs:
@@ -24,12 +19,15 @@ jobs:
         run: pip install --upgrade huggingface_hub
 
       - name: Upload backend/ to Hugging Face Space
-        if: ${{ secrets.HF_TOKEN != '' }}
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_USERNAME: ${{ vars.HF_USERNAME || 'Arek217g' }}
           HF_SPACE_NAME: ${{ vars.HF_SPACE_NAME || 'visualize-music-backend' }}
         run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN secret belum diatur di GitHub Repository Secrets. Lewati sinkronisasi."
+            exit 0
+          fi
           python - <<'EOF'
           import os
           from huggingface_hub import HfApi
