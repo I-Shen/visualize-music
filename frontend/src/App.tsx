@@ -105,6 +105,10 @@ export default function App() {
 
   const cameraRef = useRef<CameraState>({ rotX: 0.32, rotY: 0.42, zoom: 1.0 });
   const currentTimeRef = useRef(0);
+  // Absolute monotonic clock anchor (zero drift across tab switches, seeks, pause, buffering, speed changes)
+  const anchorTrackSecRef = useRef(0);
+  const anchorWallMsRef = useRef(performance.now());
+  const bufferingRef = useRef(false);
   const isPlayingRef = useRef(false);
   const repeatRef = useRef(repeat);
   const speedRef = useRef(speed);
@@ -142,6 +146,57 @@ export default function App() {
   const lastTapSideRef = useRef('');
   const singleTapTimerRef = useRef<number | null>(null);
 
+  const resetClockAnchor = useCallback((trackSec: number, nowMs = performance.now()) => {
+    const safeSec = Number.isFinite(trackSec) ? Math.max(0, trackSec) : 0;
+    anchorTrackSecRef.current = safeSec;
+    anchorWallMsRef.current = nowMs;
+    currentTimeRef.current = safeSec;
+  }, []);
+
+  const readAbsoluteTime = useCallback(
+    (nowMs = performance.now()): number => {
+      const engine = audioRef.current;
+      const engMode = engine?.getMode() ?? 'demo';
+
+      if (engMode === 'stream') {
+        const st = engine?.getStreamTime();
+        if (st !== null && st !== undefined && Number.isFinite(st)) {
+          resetClockAnchor(st, nowMs);
+          return st;
+        }
+      }
+
+      if (engMode === 'youtube') {
+        const st = engine?.getStreamTime();
+        if (st !== null && st !== undefined && Number.isFinite(st)) {
+          // If playing & not buffering, keep anchor synced to real YouTube time whenever drift > 0.18s
+          const rate = speedRef.current;
+          const projected =
+            isPlayingRef.current && !bufferingRef.current
+              ? anchorTrackSecRef.current + ((nowMs - anchorWallMsRef.current) / 1000) * rate
+              : anchorTrackSecRef.current;
+          if (!isPlayingRef.current || bufferingRef.current || Math.abs(st - projected) > 0.18) {
+            resetClockAnchor(st, nowMs);
+            return st;
+          }
+          currentTimeRef.current = projected;
+          return projected;
+        }
+      }
+
+      if (!isPlayingRef.current || bufferingRef.current) {
+        return anchorTrackSecRef.current;
+      }
+
+      const rate = engMode === 'tabCapture' ? 1.0 : speedRef.current;
+      const elapsedSec = Math.max(0, (nowMs - anchorWallMsRef.current) / 1000);
+      const absSec = anchorTrackSecRef.current + elapsedSec * rate;
+      currentTimeRef.current = absSec;
+      return absSec;
+    },
+    [resetClockAnchor]
+  );
+
   // Sync refs with React state
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -150,9 +205,12 @@ export default function App() {
     repeatRef.current = repeat;
   }, [repeat]);
   useEffect(() => {
+    // Re-anchor at current exact time BEFORE changing playback speed to prevent retroactive time jumps
+    const exactNow = readAbsoluteTime();
     speedRef.current = speed;
+    resetClockAnchor(exactNow);
     audioRef.current?.setSpeed(speed);
-  }, [speed]);
+  }, [speed, readAbsoluteTime, resetClockAnchor]);
   useEffect(() => {
     sensitivityRef.current = sensitivity;
   }, [sensitivity]);
@@ -273,17 +331,16 @@ export default function App() {
     }
   }, [hideTopBarNow, resetTopBarAutoHide]);
 
-  // Global pointer release (PRD Pengaman #7) & visibilitychange Wake Lock re-lock (PRD Pengaman #6)
+  // Global pointer release (PRD Pengaman #7) & visibilitychange Wake Lock + absolute clock resync
   useEffect(() => {
     const closeScrub = () => setScrubbing(false);
+    const resyncNow = () => {
+      const synced = readAbsoluteTime(performance.now());
+      setCurrentTime(synced);
+    };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        // Immediately resync playback clock for lyrics & vocal curve after returning from background tab
-        const synced = audioRef.current?.getStreamTime();
-        if (synced !== null && synced !== undefined && Number.isFinite(synced)) {
-          currentTimeRef.current = synced;
-          setCurrentTime(synced);
-        }
+        resyncNow();
         if (isPlayingRef.current) {
           wakeLockRef.current = null;
           updateWakeLock(true);
@@ -293,15 +350,17 @@ export default function App() {
     window.addEventListener('pointerup', closeScrub);
     window.addEventListener('pointercancel', closeScrub);
     window.addEventListener('touchend', closeScrub);
+    window.addEventListener('focus', resyncNow);
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       window.removeEventListener('pointerup', closeScrub);
       window.removeEventListener('pointercancel', closeScrub);
       window.removeEventListener('touchend', closeScrub);
+      window.removeEventListener('focus', resyncNow);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [updateWakeLock]);
+  }, [readAbsoluteTime, updateWakeLock]);
 
   // Wire stream callbacks
   useEffect(() => {
@@ -312,13 +371,14 @@ export default function App() {
     engine.setSpeed(speed);
 
     engine.onStreamEnded = () => {
+      bufferingRef.current = false;
       if (repeatRef.current) {
-        currentTimeRef.current = 0;
+        resetClockAnchor(0);
         setCurrentTime(0);
         engine.seek(0);
         engine.setPlaying(true);
       } else {
-        currentTimeRef.current = 0;
+        resetClockAnchor(0);
         setCurrentTime(0);
         isPlayingRef.current = false;
         setIsPlaying(false);
@@ -326,6 +386,17 @@ export default function App() {
         updateWakeLock(false);
         resetTopBarAutoHide();
       }
+    };
+
+    engine.onTimeSync = (timeSec) => {
+      resetClockAnchor(timeSec);
+      setCurrentTime(timeSec);
+    };
+
+    engine.onBufferingChange = (isBuf) => {
+      const exactNow = readAbsoluteTime();
+      bufferingRef.current = isBuf;
+      resetClockAnchor(exactNow);
     };
 
     engine.onStreamDuration = (dur) => {
@@ -341,6 +412,9 @@ export default function App() {
 
     engine.onStreamError = () => {
       // Do not fall back to fake demo beats on external audio error
+      const exactNow = readAbsoluteTime();
+      bufferingRef.current = false;
+      resetClockAnchor(exactNow);
       isPlayingRef.current = false;
       setIsPlaying(false);
       updateWakeLock(false);
@@ -348,19 +422,23 @@ export default function App() {
     };
 
     engine.onExternalPlayingChange = (playing) => {
+      const exactNow = readAbsoluteTime();
       isPlayingRef.current = playing;
+      resetClockAnchor(exactNow);
       setIsPlaying(playing);
       updateWakeLock(playing);
     };
 
     engine.onTabCaptureEnded = () => {
       setIsTabCapturing(false);
+      bufferingRef.current = false;
+      resetClockAnchor(0);
       isPlayingRef.current = false;
       setIsPlaying(false);
       updateWakeLock(false);
       resetTopBarAutoHide();
     };
-  }, [bassGain, vocalEqGain, speed, resetTopBarAutoHide, updateWakeLock]);
+  }, [bassGain, vocalEqGain, speed, readAbsoluteTime, resetClockAnchor, resetTopBarAutoHide, updateWakeLock]);
 
   // Cleanup audio engine on unmount
   useEffect(() => {
@@ -412,32 +490,26 @@ export default function App() {
 
       if (isPlayingRef.current && tr) {
         const engMode = engine.getMode();
-        if (engMode === 'stream' || engMode === 'youtube') {
-          const st = engine.getStreamTime();
-          if (st !== null && Number.isFinite(st)) {
-            currentTimeRef.current = st;
-          }
-        } else if (engMode === 'tabCapture') {
-          currentTimeRef.current += dt;
-        } else {
-          currentTimeRef.current += dt * speedRef.current;
-          if (currentTimeRef.current >= tr.duration) {
-            if (repeatRef.current) {
-              currentTimeRef.current = 0;
-            } else {
-              currentTimeRef.current = 0;
-              isPlayingRef.current = false;
-              setIsPlaying(false);
-              engine.setPlaying(false);
-              updateWakeLock(false);
-              resetTopBarAutoHide();
-            }
+        let absTime = readAbsoluteTime(now);
+
+        if (engMode === 'demo' && tr.duration > 0 && absTime >= tr.duration) {
+          if (repeatRef.current) {
+            absTime = absTime % tr.duration;
+            resetClockAnchor(absTime, now);
+          } else {
+            absTime = 0;
+            resetClockAnchor(0, now);
+            isPlayingRef.current = false;
+            setIsPlaying(false);
+            engine.setPlaying(false);
+            updateWakeLock(false);
+            resetTopBarAutoHide();
           }
         }
 
-        if (now - lastUiSync > 120) {
+        if (now - lastUiSync > 90) {
           lastUiSync = now;
-          setCurrentTime(currentTimeRef.current);
+          setCurrentTime(absTime);
         }
       }
 
@@ -476,7 +548,7 @@ export default function App() {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resizeCanvas);
     };
-  }, [resetTopBarAutoHide, updateWakeLock]);
+  }, [readAbsoluteTime, resetClockAnchor, resetTopBarAutoHide, updateWakeLock]);
 
   // --- ACTIONS ---
   const triggerDemoVocalShimmer = useCallback(() => {
@@ -496,44 +568,48 @@ export default function App() {
   const togglePlay = useCallback(() => {
     const engine = audioRef.current!;
     engine.unlock();
+    const exactNow = readAbsoluteTime();
     const next = !isPlayingRef.current;
     isPlayingRef.current = next;
+    bufferingRef.current = false;
+    resetClockAnchor(exactNow);
     setIsPlaying(next);
     engine.setPlaying(next);
     updateWakeLock(next);
     resetTopBarAutoHide();
-  }, [resetTopBarAutoHide, updateWakeLock]);
+  }, [readAbsoluteTime, resetClockAnchor, resetTopBarAutoHide, updateWakeLock]);
 
-  const accumulatingSkip = useCallback((delta: number) => {
-    const tr = tracksRef.current[currentTrackIdxRef.current];
-    if (!tr) return;
-    const nextTime = Math.max(
-      0,
-      Math.min(tr.duration, currentTimeRef.current + delta)
-    );
-    currentTimeRef.current = nextTime;
-    setCurrentTime(nextTime);
-    audioRef.current?.seek(nextTime);
+  const accumulatingSkip = useCallback(
+    (delta: number) => {
+      const tr = tracksRef.current[currentTrackIdxRef.current];
+      if (!tr) return;
+      const exactNow = readAbsoluteTime();
+      const nextTime = Math.max(0, Math.min(tr.duration, exactNow + delta));
+      resetClockAnchor(nextTime);
+      setCurrentTime(nextTime);
+      audioRef.current?.seek(nextTime);
 
-    const sameDir = skipAccumRef.current * delta > 0;
-    skipAccumRef.current = sameDir ? skipAccumRef.current + delta : delta;
+      const sameDir = skipAccumRef.current * delta > 0;
+      skipAccumRef.current = sameDir ? skipAccumRef.current + delta : delta;
 
-    const side: 'left' | 'right' = delta < 0 ? 'left' : 'right';
-    const label =
-      delta < 0
-        ? `↺ ${skipAccumRef.current}s`
-        : `+${skipAccumRef.current}s ↻`;
+      const side: 'left' | 'right' = delta < 0 ? 'left' : 'right';
+      const label =
+        delta < 0
+          ? `↺ ${skipAccumRef.current}s`
+          : `+${skipAccumRef.current}s ↻`;
 
-    setSkipBadge({ side, label, key: Date.now() });
+      setSkipBadge({ side, label, key: Date.now() });
 
-    if (skipResetTimerRef.current) {
-      window.clearTimeout(skipResetTimerRef.current);
-    }
-    skipResetTimerRef.current = window.setTimeout(() => {
-      skipAccumRef.current = 0;
-      setSkipBadge(null);
-    }, 650);
-  }, []);
+      if (skipResetTimerRef.current) {
+        window.clearTimeout(skipResetTimerRef.current);
+      }
+      skipResetTimerRef.current = window.setTimeout(() => {
+        skipAccumRef.current = 0;
+        setSkipBadge(null);
+      }, 650);
+    },
+    [readAbsoluteTime, resetClockAnchor]
+  );
 
   const startRealYouTubeFlow = useCallback(
     async (ytUrl: string, trackId: string, fallbackPaletteIdx: number) => {
@@ -694,7 +770,8 @@ export default function App() {
 
       setCurrentTrackIdx(nextIdx);
       currentTrackIdxRef.current = nextIdx;
-      currentTimeRef.current = 0;
+      bufferingRef.current = false;
+      resetClockAnchor(0);
       setCurrentTime(0);
       applyPaletteByIdx(targetTrack.autoPaletteIdx || 0);
 
@@ -719,6 +796,7 @@ export default function App() {
     },
     [
       applyPaletteByIdx,
+      resetClockAnchor,
       resetTopBarAutoHide,
       startRealYouTubeFlow,
       triggerDemoVocalShimmer,
@@ -765,7 +843,8 @@ export default function App() {
 
       setCurrentTrackIdx(idx);
       currentTrackIdxRef.current = idx;
-      currentTimeRef.current = 0;
+      bufferingRef.current = false;
+      resetClockAnchor(0);
       setCurrentTime(0);
       setUrlInput(tr.url);
       applyPaletteByIdx(tr.autoPaletteIdx || 0);
@@ -787,6 +866,7 @@ export default function App() {
     },
     [
       applyPaletteByIdx,
+      resetClockAnchor,
       resetTopBarAutoHide,
       startRealYouTubeFlow,
       triggerDemoVocalShimmer,
@@ -871,6 +951,9 @@ export default function App() {
     const ok = await engine.startTabCapture();
     if (ok) {
       setIsTabCapturing(true);
+      bufferingRef.current = false;
+      resetClockAnchor(0);
+      setCurrentTime(0);
       isPlayingRef.current = true;
       setIsPlaying(true);
       setVocalReady(true);
@@ -878,7 +961,7 @@ export default function App() {
       setSheetOpen(false);
       resetTopBarAutoHide();
     }
-  }, [isTabCapturing, resetTopBarAutoHide, updateWakeLock]);
+  }, [isTabCapturing, resetClockAnchor, resetTopBarAutoHide, updateWakeLock]);
 
   const handleDspPresetSelect = useCallback(
     (preset: Exclude<DspProfileId, 'custom'>) => {
@@ -1173,7 +1256,7 @@ export default function App() {
             onSetReactMode={setReactMode}
             onScrubVisibility={setScrubbing}
             onSeekInput={(val) => {
-              currentTimeRef.current = val;
+              resetClockAnchor(val);
               setCurrentTime(val);
               audioRef.current?.seek(val);
             }}

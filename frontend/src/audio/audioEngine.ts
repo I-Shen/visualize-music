@@ -80,6 +80,10 @@ export class MusicAudioEngine {
   public onStreamDuration?: (duration: number) => void;
   public onExternalPlayingChange?: (playing: boolean) => void;
   public onTabCaptureEnded?: () => void;
+  public onTimeSync?: (timeSec: number) => void;
+  public onBufferingChange?: (buffering: boolean) => void;
+
+  private buffering = false;
 
   constructor() {
     this.ytBridge.onDuration = (dur) => {
@@ -89,6 +93,8 @@ export class MusicAudioEngine {
     };
     this.ytBridge.onEnded = () => {
       if (this.mode === 'youtube') {
+        this.buffering = false;
+        this.onBufferingChange?.(false);
         this.onStreamEnded?.();
       }
     };
@@ -98,6 +104,21 @@ export class MusicAudioEngine {
         this.onExternalPlayingChange?.(playing);
       }
     };
+    this.ytBridge.onBufferingChange = (isBuf) => {
+      if (this.mode === 'youtube') {
+        this.buffering = isBuf;
+        this.onBufferingChange?.(isBuf);
+      }
+    };
+    this.ytBridge.onTimeSync = (t) => {
+      if (this.mode === 'youtube') {
+        this.onTimeSync?.(t);
+      }
+    };
+  }
+
+  public isMediaBuffering(): boolean {
+    return this.buffering;
   }
 
   public setDspConfig(cfg: DspConfig): void {
@@ -301,6 +322,47 @@ export class MusicAudioEngine {
           el.duration > 0
         ) {
           this.onStreamDuration?.(el.duration);
+        }
+      });
+      el.addEventListener('timeupdate', () => {
+        if (this.mode === 'stream' && Number.isFinite(el.currentTime)) {
+          this.onTimeSync?.(el.currentTime);
+        }
+      });
+      el.addEventListener('seeking', () => {
+        if (this.mode === 'stream') {
+          this.buffering = true;
+          this.onBufferingChange?.(true);
+        }
+      });
+      el.addEventListener('seeked', () => {
+        if (this.mode === 'stream') {
+          this.buffering = false;
+          this.onBufferingChange?.(false);
+          if (Number.isFinite(el.currentTime)) {
+            this.onTimeSync?.(el.currentTime);
+          }
+        }
+      });
+      el.addEventListener('waiting', () => {
+        if (this.mode === 'stream') {
+          this.buffering = true;
+          this.onBufferingChange?.(true);
+        }
+      });
+      el.addEventListener('stalled', () => {
+        if (this.mode === 'stream') {
+          this.buffering = true;
+          this.onBufferingChange?.(true);
+        }
+      });
+      el.addEventListener('playing', () => {
+        if (this.mode === 'stream') {
+          this.buffering = false;
+          this.onBufferingChange?.(false);
+          if (Number.isFinite(el.currentTime)) {
+            this.onTimeSync?.(el.currentTime);
+          }
         }
       });
       this.mediaEl = el;

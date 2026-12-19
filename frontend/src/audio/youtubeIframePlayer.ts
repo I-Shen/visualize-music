@@ -84,6 +84,8 @@ export class YouTubeIframeBridge {
   public onDuration?: (duration: number) => void;
   public onEnded?: () => void;
   public onPlayingChange?: (playing: boolean) => void;
+  public onBufferingChange?: (buffering: boolean) => void;
+  public onTimeSync?: (timeSec: number) => void;
 
   private ensureContainer(): HTMLDivElement {
     if (this.container) return this.container;
@@ -178,13 +180,22 @@ export class YouTubeIframeBridge {
           if (Number.isFinite(dur) && dur > 0) {
             this.onDuration?.(dur);
           }
-          // 0 = ENDED, 1 = PLAYING, 2 = PAUSED
+          const t = ev.target.getCurrentTime();
+          if (Number.isFinite(t)) {
+            this.onTimeSync?.(t);
+          }
+          // 0 = ENDED, 1 = PLAYING, 2 = PAUSED, 3 = BUFFERING
           if (ev.data === 0) {
+            this.onBufferingChange?.(false);
             this.onEnded?.();
           } else if (ev.data === 1) {
+            this.onBufferingChange?.(false);
             this.onPlayingChange?.(true);
           } else if (ev.data === 2) {
+            this.onBufferingChange?.(false);
             this.onPlayingChange?.(false);
+          } else if (ev.data === 3) {
+            this.onBufferingChange?.(true);
           }
         },
       },
